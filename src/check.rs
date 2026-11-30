@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::model::*;
 
+mod agg;
 mod lineage;
 mod output;
 
@@ -478,6 +479,7 @@ fn check_arity_and_type_rules(
         match ty {
             "Join" => check_join_conditions(diags, node, &base, infos, n),
             "Union" => check_union(diags, node, &base, infos, n),
+            "Agg" => agg::check_agg(diags, nodes_obj, key, node, &base, &info.inputs),
             "RowToCol" | "ColToRow" | "Snapshot" | "Update" => {
                 if n == 0 {
                     diags.push(warn(

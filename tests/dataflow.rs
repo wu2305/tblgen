@@ -1064,7 +1064,7 @@ fn filter_and_incrementrange_are_structured() {
     let agg = |filter: Value| {
         json!({"key":"agg","type":"Agg","alias":"agg","inputs":["sel"],
                "fields":[{"name":"f","dataType":"C","isDimension":true}],
-               "config":{"filter":filter}})
+               "config":{"groupFields":["f"],"filter":filter}})
     };
     let with_agg = |filter: Value| {
         let mut s = base();
