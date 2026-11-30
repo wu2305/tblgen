@@ -107,6 +107,26 @@ pub(super) fn check_agg(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let aggregated = nonempty_str(f, "aggType").is_some();
+            if upstream_known
+                && is_dim
+                && !hidden(f)
+                && !has_exp(f)
+                && !aggregated
+                && nonempty_str(f, "inputField").is_none()
+                && group_set.contains(&name.to_uppercase())
+                && !pred_fields.as_ref().unwrap().contains(&name.to_uppercase())
+            {
+                diags.push(err(
+                    format!("{}/fields/{}/inputField", base, i),
+                    "field.inputField.missing",
+                    &source,
+                    format!(
+                        "Agg node {:?} grouped field {:?} has no inputField and its implicit same-named upstream field is missing on predecessor {:?}",
+                        node_key, name, inputs[0]
+                    ),
+                ));
+            }
+
             if is_dim
                 && !hidden(f)
                 && !has_exp(f)

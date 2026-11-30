@@ -188,6 +188,41 @@ fn agg_rejects_missing_primary_inputfield_but_not_stale_mirror_copy() {
 }
 
 #[test]
+fn agg_rejects_alias_without_inputfield_when_implicit_fallback_missing() {
+    let mut aliased = agg_wire("结束日别名", "WEEK_END", true);
+    let wk = &mut aliased["dataFlow"]["nodes"]["wk"];
+    for array in ["fields", "dimensions"] {
+        for f in wk[array].as_array_mut().unwrap() {
+            if f["name"] == "结束日别名" {
+                f.as_object_mut().unwrap().remove("inputField");
+            }
+        }
+    }
+    let ds = errors(&aliased);
+    let matches: Vec<_> = ds
+        .iter()
+        .filter(|d| d.rule == "field.inputField.missing")
+        .collect();
+    assert_eq!(matches.len(), 1, "{ds:?}");
+    assert_eq!(matches[0].path, "/dataFlow/nodes/wk/fields/0/inputField");
+    assert!(matches[0]
+        .message
+        .contains("implicit same-named upstream field"));
+
+    // The legal fallback: without inputField, the same output name exists upstream.
+    let mut legal = agg_wire("WEEK_END", "WEEK_END", false);
+    let wk = &mut legal["dataFlow"]["nodes"]["wk"];
+    for array in ["fields", "dimensions"] {
+        for f in wk[array].as_array_mut().unwrap() {
+            if f["name"] == "WEEK_END" {
+                f.as_object_mut().unwrap().remove("inputField");
+            }
+        }
+    }
+    assert!(errors(&legal).is_empty(), "{:?}", errors(&legal));
+}
+
+#[test]
 fn agg_mirror_aggtype_conflict_is_warning_because_fields_wins() {
     let bad = mutate(base_wire(), |wk| {
         wk["measures"][0]["aggType"] = json!("MAX")
