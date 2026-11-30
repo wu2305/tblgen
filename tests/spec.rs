@@ -1789,7 +1789,7 @@ fn new_models_pass_project_check() {
                   "--fields", "k", "-o", &t("dim/dim_d.tbl")]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let o = cli(&["new", "dsl", "--table", "dwd_j", "--extract", "true", "--input", "../ods/ods_s.tbl",
-                  "--input", "$DATA:/dim/dim_d.tbl", "--join-on", "k", "--fields", "k,v",
+                  "--input", "$DATA:/dim/dim_d.tbl", "--join-on", "k", "--fields", "ods_s.k,v",
                   "-o", &t("dwd/dwd_j.tbl")]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let dwd_j: Value = serde_json::from_slice(&std::fs::read(tables.join("dwd/dwd_j.tbl")).unwrap()).unwrap();

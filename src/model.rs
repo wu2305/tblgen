@@ -433,10 +433,13 @@ pub const FIELD_KEYS: &[&str] = &[
     "exp",
     // loader-consumed scalars (DataFlowNodeImpl#loadField / DwTableLoader)
     "dateFormat",
+    "dateKeyValueFormat",
+    "periodType",
     "aggType",
     "desc",
     "extractable",
     "hidden",
+    "isPrimaryKey",
 ];
 
 pub fn field_key_allowed(k: &str) -> bool {
@@ -683,10 +686,13 @@ pub const STEP_PAYLOAD_KEYS: [(&str, &[&str]); 10] = [
             "originalField",
             "originalNode",
             "dateFormat",
+            "dateKeyValueFormat",
+            "periodType",
             "aggType",
             "desc",
             "extractable",
             "hidden",
+            "isPrimaryKey",
         ],
     ),
     (
@@ -772,6 +778,7 @@ pub const SPEC_TOP_KEYS: &[&str] = &[
     "subProcesses",
     "nodes",
     "raw",
+    "wire",
     // archive / rawTable forms use these instead of the generated keys
     "archive",
     "rawTable",
@@ -790,12 +797,14 @@ pub const SPEC_NODE_KEYS: &[&str] = &[
     "steps",
     "raw",
     "rawNode",
+    "wire",
+    "originPolicy",
 ];
 
 /// Value shape of a typed `properties` key, as read by the loader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PropKind {
-    /// fixed to "DataFlow" for generated specs
+    /// Graph-backed DataFlow and Ods models.
     ModelDataType,
     Bool,
     Str,
@@ -812,6 +821,7 @@ pub const TYPED_PROPERTIES: &[(&str, PropKind)] = &[
     ("datasource", PropKind::Str),
     ("dbSchema", PropKind::Str),
     ("dbTableName", PropKind::Str),
+    ("extractTableName", PropKind::Str),
     ("extractDataEnabled", PropKind::Bool),
     ("dataReadonly", PropKind::Bool),
     ("rebuildIndexAndKey", PropKind::Bool),
@@ -837,7 +847,7 @@ pub fn prop_kind(k: &str) -> Option<PropKind> {
 /// Whether `v` has the shape the loader expects for a typed property.
 pub fn prop_value_fits(kind: PropKind, v: &Value) -> bool {
     match kind {
-        PropKind::ModelDataType => v.as_str() == Some("DataFlow"),
+        PropKind::ModelDataType => matches!(v.as_str(), Some("DataFlow" | "Ods")),
         PropKind::Bool => v.is_boolean(),
         PropKind::Str => v.is_string(),
         PropKind::StrList => v
@@ -968,6 +978,11 @@ fn scan_bracket_refs(exp: &str, mut visit: impl FnMut(BracketRef)) {
     let mut i = 0;
     let mut chained_before = false;
     while i < b.len() {
+        if let Some((end, _)) = crate::expr::comment_end(b, i) {
+            i = end;
+            chained_before = false;
+            continue;
+        }
         let c = b[i];
         if c == b'\'' || c == b'"' {
             let q = c;

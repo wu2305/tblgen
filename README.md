@@ -1,6 +1,6 @@
 # tblgen
 
-离线生成、校验和反解 SuccBI DataFlow `.tbl` 模型、并按平台规则检查整个项目的命令行工具。`examples/` 中的物业预算模型使用虚拟测试数据，不连接真实工作簿或服务。
+离线生成、校验和反解 SuccBI DataFlow、Ods `.tbl` 模型，并按平台规则检查整个项目的命令行工具。`examples/` 使用合成输入声明，不连接真实数据库、工作簿或服务。
 
 ## 仓库镜像
 
@@ -27,7 +27,43 @@ tblgen new script --table ods_demo --schema ods --extract true \
 tblgen check projects/P
 ```
 
-`schema` 返回完整规格和节点、步骤示例。不应把 `archive` 或 `rawTable` 归档的保真往返当作字段推导。`new` 生成脚本型或声明式（ModelTable →（Join）→ Select → Output）模型，`--extract` 决定提取（ETL，写入 `--table`）还是查询逻辑；spec 未写 `version` 时默认平台保存版本 `4.19.0`，`new dsl --fields` 的 `name=dbfield` 只覆盖输出列的物理名（dbfield，须 ASCII），上游字段定义保持原样。`check` 接受目录：在项目目录（含 `data/`）内会按平台规则解析模型引用和脚本路径，核对字段沿袭和 Script 节点与脚本 `fieldsInfo` 的字段名，并检查 `.action.ts` 脚本规则。它只做离线校验，不验证数据库或 SQL 的实际执行。
+`schema` 返回完整规格和节点、步骤示例。`new script` 创建脚本骨架，`new dsl` 创建声明式引用模型，`new ods` 创建 DbTable 贴源模型。`--extract` 决定提取（ETL，写入 `--table`）还是查询逻辑；spec 未写 `version` 时默认平台保存版本 `4.19.0`，存量声明的版本会保留。
+
+`check` 接受目录：在项目目录（含 `data/`）内会解析模型引用和脚本路径，核对字段沿袭和 Script 节点与脚本 `fieldsInfo` 的字段名，并检查 `.action.ts` 规则。带 `dataFlow` 的 Ods 也会检查。已知未完成脚本会报告 `warn.script.placeholder`，依赖模型会报告 `warn.ref.script.placeholder`；警告不改变成功退出码。它只做离线校验，不能证明数据库、SQL 或脚本实际运行成功。
+
+### 多表、复合键与 Ods
+
+```sh
+tblgen new dsl --table dwd_example --schema dwd --extract true \
+  --input 'daily=../ods/daily.tbl' --input 'snap=../ods/snapshot.tbl' \
+  --input 'store=../dim/store.tbl' \
+  --join-on daily.version_id=snap.version_id \
+  --join-on daily.store_id=snap.store_id \
+  --join-on daily.store_id=store.store_id \
+  --fields 'daily.store_id,daily.amount,snap.cost,store.store_name' \
+  -o projects/P/data/tables/dwd/dwd_example.tbl --spec-out dwd_example.spec.json
+
+tblgen new ods --table ods_example --schema ods --datasource defdw \
+  --source-table source_table --source-schema public --source-datasource source_db \
+  --fields '主键=id:C:40,备注=note:C:-1,金额=amount:N:18.2:m' --extract true \
+  -o projects/P/data/tables/ods/ods_example.tbl --spec-out ods_example.spec.json
+```
+
+`--input alias=ref` 区分同名输入；`--fields alias.字段[=dbfield]` 指定字段来源，同名裸字段会报歧义。输出物理名覆盖不改变上游。重复的 `--join-on` 把同一表对的条件合成复合键，后续表对的左表必须已连接、右表必须是新输入。所有边共用 `--join-type`（默认 `LeftJoin`）；混合连接类型、重命名两个来源的同名输出列使用完整 spec。
+
+DSL 根据已读取字段声明处理逻辑名中的点号或 `=`，例如 `daily.业务日期(营业日=上报日前一天)=DATA_DATE`。存在多种有效字段解释时明确报歧义；使用不冲突的 alias 或完整 spec。文件名本身含 `=` 时写为 `./hotel=2026.tbl`。
+
+Ods 的 `--source-*` 属于源 DbTable，`--table/--schema/--datasource` 属于目标模型，源目标可以使用同一数据源。旧版本可显式传 `--version 4.0.0`。`new script` 根据最终 `-o` 位置寻找项目；无法定位且没有 `--script-out`/`--no-script` 时会报错。
+
+### 存量反解与验证范围
+
+`decompile` 优先生成可编辑 nodes，并以受限 `wire` 提示保留已支持的保存表示；真实冲突或未知内容仍保真回退。stderr JSON 给出 rawNode/archive 的原因和位置，stdout 的规格结构不变。不要通过删除未知属性来强迫 typed 反解。
+
+保存形式的提示不会覆盖新推导的字段值：省略属性带有原推导值作为 guard，值变化后重新输出。Output 的可选 `originPolicy: "creation"` 支持设计器记录计算列/宽转长列出生节点的写法，只从直接 typed 前驱的 AddField 或 ColToRow headers 推导；默认血缘规则保持不变，旧 `original*` 声明不能作为证明。
+
+`archive`/`rawTable` 不重推导字段。它们的 spec 检查也不能替代产物检查：修改后先 `gen`，再检查生成的 `.tbl`。表达式检查只识别括号、引号、注释等词法错误，不解析 SQL、验证函数或判断 NULL 语义；typed spec 的确定错误为 `err.exp.syntax`，wire 上为 `warn.exp.syntax`。
+
+最小完整配方：[`filter`](examples/filter.spec.json)、[`join`](examples/join.spec.json)、[`sql`](examples/sql.spec.json)。使用方式与修改任务路由见 [tblgen 技能](skill/tblgen/SKILL.md)。
 
 ### Agent 技能包
 
@@ -41,7 +77,7 @@ tblgen check projects/P
 | Linux-amd64 | `x86_64-unknown-linux-musl` | `tblgen-v0.1.1-linux-amd64` |
 | Windows-amd64 | `x86_64-pc-windows-gnu` | `tblgen-v0.1.1-windows-amd64.exe` |
 
-产物名前缀 `tblgen-` 后接发布标签（`vX.Y.Z`），下表以当前版本 v0.1.1 为例。
+产物名前缀 `tblgen-` 后接发布标签（`vX.Y.Z`），上表使用 v0.1.1 演示命名规则。
 
 维护者可运行 `cargo test --locked` 和 `cargo build --release --locked --target <TARGET>`。交叉编译需要相应目标标准库和链接器；发布前在目标系统运行 `schema` 及 `gen → check` 冒烟测试。
 
@@ -53,6 +89,7 @@ tblgen check projects/P
 
 ## 工程进度
 
+- **酒店加工工作流**：[验证记录](docs/hotel-workflow-validation.md)包含 11 个存量模型的反解往返、占位脚本告警和小模型独立重建试验，明确区分离线证据与尚未验证的引擎行为。
 - **DataFlow 修复与回归**：typed `gen` 在返回前校验生成的 wire；原实验中的 8 个 AddField 操作数错误和 10 个 Union 映射错误均已有回归覆盖。参见 [测试样本来源](tests/fixtures/PROVENANCE.md)。
 - **性能与校验覆盖**：[基准记录](benches/README.md)与[功能消融](benches/check-ablation.md)区分了算法提速和跳过检查的代价，附原始配对计时和复跑方法。
 - **Select 步骤索引**：[S1 spike](benches/select-step-spike.md)保留有序投影语义，用多重集索引加速字段存在性查询；实验 wire 纯检查配对中位数下降 25.5%，附小输入代价和等价证据。

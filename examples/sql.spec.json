@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "properties": {
+    "datasource": "defdw",
+    "extractDataEnabled": false
+  },
+  "nodes": [
+    {
+      "key": "query",
+      "type": "Sql",
+      "alias": "query",
+      "config": {
+        "datasource": "defdw",
+        "sql": "SELECT order_id, amount FROM orders WHERE amount > 0"
+      },
+      "fields": [
+        {
+          "name": "订单号",
+          "dbfield": "order_id",
+          "dataType": "C",
+          "isDimension": true,
+          "length": 40
+        },
+        {
+          "name": "金额",
+          "dbfield": "amount",
+          "dataType": "N",
+          "isDimension": false,
+          "length": 18,
+          "decimal": 2
+        }
+      ]
+    },
+    {
+      "key": "out",
+      "type": "Output",
+      "alias": "out",
+      "inputs": [
+        "query"
+      ]
+    }
+  ]
+}
