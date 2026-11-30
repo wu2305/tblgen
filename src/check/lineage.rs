@@ -16,10 +16,12 @@ use crate::model::{cite, field_eq, ptr_escape, Diag};
 /// Script), since computed values and remapped fields carry no origin.
 pub(super) fn check_lineage(diags: &mut Vec<Diag>, nodes: &serde_json::Map<String, Value>) {
     // node types whose output fields are not name-inheriting graph reads
-    const NOT_NAME_INHERITING: [&str; 10] = [
+    const NOT_NAME_INHERITING: [&str; 12] = [
         "ColToRow",
         "RowToCol",
         "Agg",
+        "Select",
+        "Join",
         "SubProcess",
         "Script",
         "DbTable",
@@ -158,8 +160,8 @@ mod tests {
         let nodes = json!({
             "a": {"type":"ModelTable","alias":"source","fields":[{"name":"Straße"}]},
             "b": {"type":"ModelTable","alias":"source","fields":[{"name":"B"}]},
-            "first": {"type":"Select","inputNodes":["a"],"fields":[{"name":"x","inputField":"STRASSE"}]},
-            "second": {"type":"Select","inputNodes":["b"],"fields":[
+            "first": {"type":"Output","inputNodes":["a"],"fields":[{"name":"x","inputField":"STRASSE"}]},
+            "second": {"type":"Output","inputNodes":["b"],"fields":[
                 {"name":"y","inputField":"B"}, {"name":"z","inputField":"STRASSE"}
             ]}
         });

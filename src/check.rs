@@ -16,6 +16,7 @@ use crate::model::*;
 mod agg;
 mod lineage;
 mod output;
+mod projection;
 
 /// Per-file check result for the `check` CLI report.
 pub struct CheckReport {
@@ -477,7 +478,10 @@ fn check_arity_and_type_rules(
             ));
         }
         match ty {
-            "Join" => check_join_conditions(diags, node, &base, infos, n),
+            "Join" => {
+                check_join_conditions(diags, node, &base, infos, n);
+                projection::check_direct_inputs(diags, nodes_obj, key, node, &base, &info.inputs, true);
+            }
             "Union" => check_union(diags, node, &base, infos, n),
             "Agg" => agg::check_agg(diags, nodes_obj, key, node, &base, &info.inputs),
             "RowToCol" | "ColToRow" | "Snapshot" | "Update" => {
@@ -488,6 +492,9 @@ fn check_arity_and_type_rules(
                         &arity_src,
                         format!("{} has no inputs; contributor returns null query", ty),
                     ));
+                }
+                if ty == "ColToRow" {
+                    projection::check_direct_inputs(diags, nodes_obj, key, node, &base, &info.inputs, false);
                 }
             }
             "DbTable" => {
@@ -910,8 +917,33 @@ fn check_union(
         for (vi, v) in values.iter().enumerate() {
             match v {
                 Value::String(s) => {
-                    if !s.is_empty() && anchor.is_none() {
-                        anchor = Some((vi, s.clone()));
+                    if !s.is_empty() {
+                        if anchor.is_none() {
+                            anchor = Some((vi, s.clone()));
+                        }
+                        if let Some(input_key) = input_keys.get(vi) {
+                            if let Some(names) = infos
+                                .get(input_key)
+                                .and_then(|info| info.field_names.as_ref())
+                                .filter(|names| !names.is_empty())
+                            {
+                                if !names.iter().any(|name| field_eq(name, s)) {
+                                    diags.push(err(
+                                        format!("{}/values/{}", ipath, vi),
+                                        "union.mapinput",
+                                        &src(
+                                            cite::UNION_NODE,
+                                            "56",
+                                            "DwDataFlowNodeContributor_union#loadUnionMap",
+                                        ),
+                                        format!(
+                                            "unionMapArray value {:?} does not resolve to a field of input {:?}",
+                                            s, input_key
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
                     }
                 }
                 Value::Null => {}
