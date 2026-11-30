@@ -26,10 +26,72 @@ fn has_exp(f: &Value) -> bool {
     nonempty(f, "exp").is_some_and(|s| !s.trim().is_empty())
 }
 
+fn bracket_token(s: &str, pos: usize) -> Option<(String, usize)> {
+    let b = s.as_bytes();
+    if b.get(pos) != Some(&b'[') {
+        return None;
+    }
+    let mut name = String::new();
+    let mut start = pos + 1;
+    let mut j = start;
+    while j < b.len() {
+        if b[j] == b']' {
+            if j + 1 < b.len() && b[j + 1] == b']' {
+                name.push_str(&s[start..j + 1]);
+                j += 2;
+                start = j;
+                continue;
+            }
+            name.push_str(&s[start..j]);
+            return Some((name, j + 1));
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Parse exactly `[alias].[field]`, including whitespace around the dot and
+/// the platform's `]]` escape inside bracketed identifiers.
+fn parse_qualified(input: &str) -> Option<(String, String)> {
+    let (alias, mut pos) = bracket_token(input, 0)?;
+    while input.as_bytes().get(pos).is_some_and(u8::is_ascii_whitespace) {
+        pos += 1;
+    }
+    if input.as_bytes().get(pos) != Some(&b'.') {
+        return None;
+    }
+    pos += 1;
+    while input.as_bytes().get(pos).is_some_and(u8::is_ascii_whitespace) {
+        pos += 1;
+    }
+    let (field, end) = bracket_token(input, pos)?;
+    if input[end..].trim().is_empty() {
+        Some((alias, field))
+    } else {
+        None
+    }
+}
+
+fn effective_alias(key: &str, node: &Value) -> String {
+    nonempty(node, "alias")
+        .map(str::to_string)
+        .unwrap_or_else(|| key.to_string())
+}
+
+fn generated_col_to_row_headers(node: &Value) -> HashSet<String> {
+    node.pointer("/colToRowInfo/headers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_uppercase)
+        .collect()
+}
+
 /// Validate direct upstream reads in the primary fields array. Explicit
-/// inputField is always execution evidence for the node types using this
-/// helper. When `implicit` is true, a missing inputField falls back to the
-/// output name, matching Join/Agg-style resolution.
+/// inputField is execution evidence for the node types using this helper.
+/// When `implicit` is true, a missing inputField falls back to the output
+/// name, matching Join-style resolution.
 pub(super) fn check_direct_inputs(
     diags: &mut Vec<Diag>,
     nodes_obj: &serde_json::Map<String, Value>,
@@ -40,47 +102,105 @@ pub(super) fn check_direct_inputs(
     implicit: bool,
 ) {
     let source = format!("{} direct projection input resolution", cite::DATAFLOW_CTX);
+    let node_type = node.get("type").and_then(Value::as_str).unwrap_or("");
+    let generated_headers = generated_col_to_row_headers(node);
     let Some(fields) = node.get("fields").and_then(Value::as_array) else {
         return;
     };
+
     for (i, f) in fields.iter().enumerate() {
         if hidden(f) || skipped_field(f) || has_exp(f) {
             continue;
         }
         let explicit = nonempty(f, "inputField");
         let name = nonempty(f, "name").unwrap_or("");
-        let want = match explicit {
+
+        // A ColToRow header is born by the pivot itself. An explicit identity
+        // inputField on that generated column is accepted by the server; the
+        // header name is not an upstream candidate for any other field.
+        if node_type == "ColToRow"
+            && explicit.is_some_and(|v| field_eq(v, name))
+            && generated_headers.contains(&name.to_uppercase())
+        {
+            continue;
+        }
+
+        let raw_want = match explicit {
             Some(v) => v,
             None if implicit && !name.is_empty() => name,
             _ => continue,
         };
-
+        let qualified = parse_qualified(raw_want);
+        let (qualifier, want) = qualified
+            .as_ref()
+            .map(|(a, f)| (Some(a.as_str()), f.as_str()))
+            .unwrap_or((None, raw_want));
         let want_node = nonempty(f, "inputNode");
-        let mut matched = false;
+
+        // inputNode names the effective runtime alias. When alias is present,
+        // the node map key is not an accepted alternative.
+        let mut input_node_matches = 0usize;
+        if let Some(wn) = want_node {
+            for input in inputs {
+                if let Some(pred) = nodes_obj.get(input) {
+                    if field_eq(&effective_alias(input, pred), wn) {
+                        input_node_matches += 1;
+                    }
+                }
+            }
+            if input_node_matches == 0 && !inputs.is_empty() {
+                diags.push(err(
+                    format!("{}/fields/{}/inputNode", base, i),
+                    "field.inputNode.missing",
+                    &source,
+                    format!(
+                        "{} node {:?} field {:?} uses inputNode {:?}, but no predecessor has that effective alias",
+                        node_type, node_key, name, wn
+                    ),
+                ));
+                continue;
+            }
+        }
+
+        let mut candidates = 0usize;
+        let mut match_count = 0usize;
         let mut unproven = false;
         for input in inputs {
-            if let Some(wn) = want_node {
-                let Some(pred) = nodes_obj.get(input) else {
-                    unproven = true;
+            let Some(pred) = nodes_obj.get(input) else {
+                continue;
+            };
+            let alias = effective_alias(input, pred);
+            if let Some(q) = qualifier {
+                if !field_eq(&alias, q) {
                     continue;
-                };
-                let alias = nonempty(pred, "alias").unwrap_or(input);
-                if !field_eq(alias, wn) && !field_eq(input, wn) {
+                }
+            } else if let Some(wn) = want_node {
+                if !field_eq(&alias, wn) {
                     continue;
                 }
             }
-            let Some(pred) = nodes_obj.get(input) else {
-                unproven = true;
-                continue;
-            };
+            candidates += 1;
             let names = names(pred);
             if names.is_empty() {
                 unproven = true;
             } else if names.contains(&want.to_uppercase()) {
-                matched = true;
+                match_count += 1;
             }
         }
-        if !matched && !unproven {
+
+        if candidates == 0 && !inputs.is_empty() {
+            diags.push(err(
+                format!("{}/fields/{}/inputField", base, i),
+                "field.inputField.missing",
+                &source,
+                format!(
+                    "{} node {:?} field {:?} uses input reference {:?}, but no predecessor has that effective alias",
+                    node_type, node_key, name, raw_want
+                ),
+            ));
+            continue;
+        }
+        if match_count == 0 && !unproven && candidates > 0 {
             let kind = if explicit.is_some() {
                 "explicit inputField"
             } else {
@@ -92,13 +212,40 @@ pub(super) fn check_direct_inputs(
                 &source,
                 format!(
                     "{} node {:?} field {:?} uses {} {:?}, but no resolvable predecessor has that field",
-                    node.get("type").and_then(Value::as_str).unwrap_or(""),
-                    node_key,
-                    name,
-                    kind,
-                    want
+                    node_type, node_key, name, kind, raw_want
+                ),
+            ));
+            continue;
+        }
+        if qualifier.is_none() && want_node.is_none() && match_count > 1 {
+            diags.push(err(
+                format!("{}/fields/{}/inputNode", base, i),
+                "field.inputField.ambiguous",
+                &source,
+                format!(
+                    "{} node {:?} field {:?} resolves unqualified inputField {:?} in {} predecessors; add inputNode or use [alias].[field]",
+                    node_type, node_key, name, raw_want, match_count
                 ),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_qualified;
+
+    #[test]
+    fn qualified_reference_parser() {
+        assert_eq!(
+            parse_qualified("[dim].[城市]"),
+            Some(("dim".into(), "城市".into()))
+        );
+        assert_eq!(
+            parse_qualified("[dim] . [a]]b]"),
+            Some(("dim".into(), "a]b".into()))
+        );
+        assert_eq!(parse_qualified("城市"), None);
+        assert_eq!(parse_qualified("[dim].[城市].x"), None);
     }
 }
