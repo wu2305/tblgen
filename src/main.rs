@@ -20,7 +20,7 @@ use std::sync::mpsc;
 use serde_json::{json, Value};
 
 use tblgen::check::{check_file, CheckReport};
-use tblgen::decompile::decompile;
+use tblgen::decompile::decompile_with_diagnostics;
 use tblgen::gen::generate_with_diagnostics;
 use tblgen::schema::schema_document;
 use tblgen::Diag;
@@ -40,9 +40,13 @@ USAGE:
                       [--schema S] [--datasource D] [--version V] [--script-name N]
                       [--script-out P | --no-script] [--template placeholder|transform]
                       [--cn C] [--note N] [--spec-out P]
-    tblgen new dsl    --table <name> --input <ref> [--input <ref>] --extract <true|false>
-                      -o <out.tbl> [--fields <names>] [--join-on K] [--join-type T]
+    tblgen new dsl    --table <name> --input <[alias=]ref>... --extract <true|false>
+                      -o <out.tbl> [--fields <names>] [--join-on K]... [--join-type T]
                       [--schema S] [--datasource D] [--version V] [--spec-out P]
+    tblgen new ods    --table <target> --source-table <source> --source-datasource D
+                      --fields <list> --extract <true|false> -o <out.tbl>
+                      [--source-schema S] [--schema S] [--datasource D]
+                      [--version V] [--spec-out P]
 
 check: a directory expands to every .tbl and .action.ts below it. Inside a
 project (a directory with data/), model references and scripts are resolved.
@@ -53,9 +57,17 @@ honored. Output order, diagnostics and exit codes are unchanged.
 new: --extract true = ETL into --table; false = query logic. Field list is
 name[=dbfield]:TYPE[:length[.decimal]][:m] (TYPE C/N/I/D/P, m = measure),
 e.g. 统计年月=stat_month:C:7; dbfield defaults to the upper-cased name and
-must be ASCII. dsl takes field names (name=dbfield overrides just the output
-column). --input is the reference as written in the model (../ods/x.tbl,
-$DATA:/ods/x.tbl). Script name defaults to md5(--table); the script goes to
+must be ASCII. dsl takes [alias.]name[=dbfield]; qualify fields shared by
+several inputs. --input is [alias=]reference (../ods/x.tbl, $DATA:/ods/x.tbl).
+Prefix a literal filename containing '=' with './', e.g. ./hotel=2026.tbl.
+DSL field names may contain '='; known input fields disambiguate a literal
+name from a trailing =dbfield override. Ambiguous selectors need a full spec.
+Repeat --join-on left.KEY=right.KEY for composite keys or additional tables;
+with more than two inputs, qualify both sides and join each new right table
+to an already joined left table. Two inputs still accept --join-on KEY.
+ods keeps source connection/table options separate from the target
+--datasource/--schema/--table; --version explicitly selects a save version.
+Script name defaults to md5(--table); the script goes to
 <project>/data/script/. --cn/--note only fill the script header comment (a
 model's display name lives in the folder's .meta, not in the .tbl).
 Existing files are never overwritten. `tblgen new --help` shows this text.
@@ -178,14 +190,19 @@ fn cmd_decompile(args: &[String]) -> ExitCode {
             return ExitCode::from(code as u8);
         }
     };
-    match decompile(&tbl) {
-        Ok(spec) => match write_out(out.as_deref(), &spec) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(msg) => {
-                eprintln!("tblgen: {}", msg);
-                ExitCode::from(2)
+    match decompile_with_diagnostics(&tbl) {
+        Ok((spec, diagnostics)) => {
+            for diagnostic in diagnostics {
+                eprintln!("{}", diagnostic.to_json());
             }
-        },
+            match write_out(out.as_deref(), &spec) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(msg) => {
+                    eprintln!("tblgen: {}", msg);
+                    ExitCode::from(2)
+                }
+            }
+        }
         Err(d) => {
             eprintln!("{}", d.to_json());
             ExitCode::from(1)
@@ -554,7 +571,7 @@ fn cmd_schema(args: &[String]) -> ExitCode {
     }
 }
 
-/// `new script|dsl`: build a starter spec, generate it, write the .tbl (and
+/// `new script|dsl|ods`: build a starter spec, generate it, write the .tbl (and
 /// for script models the script skeleton). Nothing is written if any target
 /// exists or the spec has errors.
 fn cmd_new(args: &[String]) -> ExitCode {
@@ -576,14 +593,15 @@ fn run_new(args: &[String]) -> Result<ExitCode, String> {
         eprintln!("{}", USAGE);
         return Ok(ExitCode::SUCCESS);
     }
-    let kind = args.first().map(String::as_str).ok_or("expected script or dsl")?;
-    if kind != "script" && kind != "dsl" {
-        return Err(format!("unknown model kind {:?}; expected script or dsl", kind));
+    let kind = args.first().map(String::as_str).ok_or("expected script, dsl or ods")?;
+    if !["script", "dsl", "ods"].contains(&kind) {
+        return Err(format!("unknown model kind {:?}; expected script, dsl or ods", kind));
     }
-    const VALUED: [&str; 16] = [
+    const VALUED: [&str; 19] = [
         "--table", "--schema", "--datasource", "--fields", "--extract", "-o", "--version",
         "--script-name", "--script-out", "--template", "--cn", "--note", "--spec-out",
         "--input", "--join-on", "--join-type",
+        "--source-table", "--source-datasource", "--source-schema",
     ];
     let mut opts: HashMap<&str, Vec<String>> = HashMap::new();
     let mut no_script = false;
@@ -595,7 +613,7 @@ fn run_new(args: &[String]) -> Result<ExitCode, String> {
         } else if let Some(k) = VALUED.iter().find(|k| **k == a) {
             let v = args.get(i + 1).ok_or(format!("{} requires a value", a))?;
             let entry = opts.entry(k).or_default();
-            if !entry.is_empty() && *k != "--input" {
+            if !entry.is_empty() && *k != "--input" && *k != "--join-on" {
                 return Err(format!("duplicate {}", a));
             }
             entry.push(v.clone());
@@ -608,12 +626,16 @@ fn run_new(args: &[String]) -> Result<ExitCode, String> {
     // reject options that the other model kind would silently ignore
     let script_only = ["--script-name", "--script-out", "--template", "--cn", "--note"];
     let dsl_only = ["--input", "--join-on", "--join-type"];
-    let foreign: &[&str] = if kind == "script" { &dsl_only } else { &script_only };
-    if let Some(k) = foreign.iter().find(|k| opts.contains_key(*k)) {
-        return Err(format!("{} does not apply to new {}", k, kind));
+    let ods_only = ["--source-table", "--source-datasource", "--source-schema"];
+    for (owner, options) in [("script", script_only.as_slice()), ("dsl", dsl_only.as_slice()), ("ods", ods_only.as_slice())] {
+        if owner != kind {
+            if let Some(k) = options.iter().find(|k| opts.contains_key(*k)) {
+                return Err(format!("{} does not apply to new {}", k, kind));
+            }
+        }
     }
-    if kind == "dsl" && no_script {
-        return Err("--no-script does not apply to new dsl".into());
+    if kind != "script" && no_script {
+        return Err(format!("--no-script does not apply to new {}", kind));
     }
     let one = |k: &str| opts.get(k).and_then(|v| v.first()).cloned();
     let need = |k: &str| one(k).ok_or(format!("{} is required", k));
@@ -667,10 +689,12 @@ fn run_new(args: &[String]) -> Result<ExitCode, String> {
             writes.push((target, script_source(template == "transform", &cn, &common.table, &note, &fields)));
         }
         script_spec(&common, &fields, &script_name)
-    } else {
+    } else if kind == "dsl" {
         let refs = opts.get("--input").cloned().unwrap_or_default();
         let mut inputs = Vec::new();
         for r in &refs {
+            let (alias, reference) = input_reference(r)?;
+            let r = &reference;
             let disk = match &located {
                 Some(at) => {
                     let p = project::resolve_reference(&at.platform_path, r)
@@ -682,11 +706,20 @@ fn run_new(args: &[String]) -> Result<ExitCode, String> {
                 }
                 None => out.parent().unwrap_or(Path::new(".")).join(r),
             };
-            inputs.push(read_input(r, &disk)?);
+            let mut input = read_input(r, &disk)?;
+            if let Some(alias) = alias {
+                input.alias = alias;
+            }
+            inputs.push(input);
         }
-        let fields = one("--fields").map(|f| parse_fields(&f, true)).transpose()?;
+        let fields = one("--fields").map(|f| parse_dsl_fields(&f, &inputs)).transpose()?;
         let join_type = one("--join-type").unwrap_or_else(|| "LeftJoin".into());
-        dsl_spec(&common, &inputs, fields.as_deref(), one("--join-on").as_deref(), &join_type)?
+        let joins = opts.get("--join-on").cloned().unwrap_or_default();
+        dsl_spec_with_joins(&common, &inputs, fields.as_deref(), &joins, &join_type)?
+    } else {
+        let fields = parse_fields(&need("--fields")?, false)?;
+        ods_spec(&common, &fields, &need("--source-datasource")?,
+            one("--source-schema").as_deref(), &need("--source-table")?)?
     };
 
     let (tbl, diags) = generate_with_diagnostics(&spec);

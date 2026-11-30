@@ -175,10 +175,48 @@ pub fn script_spec(c: &Common, fields: &[FieldReq], script_name: &str) -> Value 
     )
 }
 
+/// Ods source model. Source connection details belong to DbTable; the
+/// common datasource/schema/table always describe the extraction target.
+pub fn ods_spec(
+    c: &Common,
+    fields: &[FieldReq],
+    source_datasource: &str,
+    source_schema: Option<&str>,
+    source_table: &str,
+) -> Result<Value, String> {
+    if source_datasource.trim().is_empty() || source_table.trim().is_empty() {
+        return Err("--source-datasource and --source-table must not be empty".into());
+    }
+    let fields: Vec<Value> = fields
+        .iter()
+        .map(|field| match field {
+            FieldReq::Explicit(value) => Ok(value.clone()),
+            FieldReq::Inherit { .. } => Err("new ods needs explicit source field definitions"),
+        })
+        .collect::<Result<_, _>>()?;
+    let mut config = json!({
+        "datasource": source_datasource,
+        "dbTableName": source_table,
+    });
+    if let Some(schema) = source_schema {
+        config["dbSchema"] = json!(schema);
+    }
+    let mut spec = wrap(c, vec![
+        json!({"key":"source", "type":"DbTable", "alias":"源表",
+               "config":config, "fields":fields}),
+        json!({"key":"out", "type":"Output", "alias":"模型输出", "inputs":["source"],
+               "wire":{"fields":"omit", "dimensions":"omit", "measures":"omit"}}),
+    ]);
+    spec["properties"]["modelDataType"] = json!("Ods");
+    spec["properties"]["extractTableName"] = json!(c.table);
+    spec["properties"]["modifyDbTableEnabled"] = json!(true);
+    Ok(spec)
+}
+
 pub struct Input {
     /// reference as written in the model, e.g. `../ods/x.tbl` or `$DATA:/ods/x.tbl`
     pub reference: String,
-    /// node alias (upstream file stem)
+    /// node alias (upstream file stem, or an explicit CLI alias)
     pub alias: String,
     /// upstream `dimensions` + `measures`
     pub fields: Vec<Value>,
@@ -219,6 +257,69 @@ pub fn read_input(reference: &str, disk: &Path) -> Result<Input, String> {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "input".into());
     Ok(Input { reference: reference.to_string(), alias, fields })
+}
+
+/// `--input [alias=]reference`. An explicit alias keeps two models with
+/// the same file stem distinguishable without changing their references.
+pub fn input_reference(value: &str) -> Result<(Option<String>, String), String> {
+    match value.split_once('=') {
+        Some((alias, reference)) if !alias.contains(['/', '\\', ':']) => {
+            let (alias, reference) = (alias.trim(), reference.trim());
+            if alias.is_empty() || reference.is_empty() {
+                return Err("--input expects a reference or alias=reference".into());
+            }
+            Ok((Some(alias.to_string()), reference.to_string()))
+        }
+        _ if value.trim().is_empty() => Err("--input reference must not be empty".into()),
+        _ => Ok((None, value.to_string())),
+    }
+}
+
+/// Resolve DSL field shorthand against known inputs before interpreting
+/// `=`. A logical field may contain `=` itself; only a unique existing
+/// selector or a unique selector + ASCII dbfield override is accepted.
+/// Script and Ods definitions continue to use `parse_fields` unchanged.
+pub fn parse_dsl_fields(value: &str, inputs: &[Input]) -> Result<Vec<FieldReq>, String> {
+    let mut fields = Vec::new();
+    for part in value.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+        let (_, literal) = input_field_candidates(inputs, part, None, false);
+        let mut interpretations = literal.len();
+        let mut chosen = (!literal.is_empty()).then(|| FieldReq::Inherit {
+            name: part.to_string(), dbfield: None,
+        });
+        let mut bad_physical_name = None;
+        if let Some((selector, dbfield)) = part.rsplit_once('=') {
+            let (selector, dbfield) = (selector.trim(), dbfield.trim());
+            let (_, candidates) = input_field_candidates(inputs, selector, None, false);
+            if ident(dbfield) {
+                interpretations += candidates.len();
+                if !candidates.is_empty() {
+                    chosen = Some(FieldReq::Inherit {
+                        name: selector.to_string(), dbfield: Some(dbfield.to_uppercase()),
+                    });
+                }
+            } else if !candidates.is_empty() {
+                bad_physical_name = Some(dbfield);
+            }
+        }
+        match interpretations {
+            1 => fields.push(chosen.expect("one valid field interpretation")),
+            0 => {
+                return Err(match bad_physical_name {
+                    Some(name) => format!("bad field {:?}: dbfield {:?} must be an ASCII identifier", part, name),
+                    None => format!("field selector {:?} is not in its input model(s); use an existing [alias.]name or name=dbfield", part),
+                });
+            }
+            _ => return Err(format!(
+                "field selector {:?} is ambiguous: more than one literal/qualified field or dbfield override is valid; choose distinct input aliases or use a spec with explicit field properties",
+                part
+            )),
+        }
+    }
+    if fields.is_empty() {
+        return Err("at least one field is required".into());
+    }
+    Ok(fields)
 }
 
 /// Emit the kept definition keys of a leaf field; `length`/`decimal`
@@ -309,11 +410,7 @@ fn permutation_positions(
     Some(pos)
 }
 
-/// Declarative model: ModelTable input(s) → (Join) → Select → Output. Fields
-/// are named only (`name` or `name=dbfield`); each comes from the first
-/// input that has it, with its upstream definition. Join fields carry only
-/// `name` (+ `inputNode` when several inputs match); a `dbfield` override
-/// materializes as explicit Output fields with the upstream definition.
+/// Single-condition entry point retained for callers of the original API.
 pub fn dsl_spec(
     c: &Common,
     inputs: &[Input],
@@ -321,56 +418,88 @@ pub fn dsl_spec(
     join_on: Option<&str>,
     join_type: &str,
 ) -> Result<Value, String> {
-    if inputs.is_empty() || inputs.len() > 2 {
-        return Err("--input must be given once or twice".into());
+    let conditions: Vec<String> = join_on.into_iter().map(str::to_string).collect();
+    dsl_spec_with_joins(c, inputs, fields, &conditions, join_type)
+}
+
+/// Declarative model: ModelTable inputs → (Join) → Select → Output.
+/// Qualified field names choose a source explicitly; unqualified names
+/// must resolve to exactly one input. Repeated conditions for the same
+/// directed table pair become a composite join key.
+pub fn dsl_spec_with_joins(
+    c: &Common,
+    inputs: &[Input],
+    fields: Option<&[FieldReq]>,
+    join_on: &[String],
+    join_type: &str,
+) -> Result<Value, String> {
+    if inputs.is_empty() {
+        return Err("at least one --input is required".into());
     }
-    let all: Vec<FieldReq>;
-    let fields = match fields {
-        Some(f) => f,
-        None if inputs.len() == 1 => {
-            all = inputs[0]
-                .fields
-                .iter()
-                .map(|f| FieldReq::Inherit {
-                    name: f["name"].as_str().unwrap_or("").to_string(),
-                    dbfield: None,
-                })
-                .collect();
-            &all
+    for (i, input) in inputs.iter().enumerate() {
+        if input.alias.trim().is_empty()
+            || inputs[..i].iter().any(|other| field_eq(&input.alias, &other.alias))
+        {
+            return Err(format!(
+                "input alias {:?} is empty or duplicated; use --input alias=reference",
+                input.alias
+            ));
         }
-        None => return Err("--fields is required with two inputs".into()),
-    };
+    }
+    if inputs.len() == 1 && !join_on.is_empty() {
+        return Err("--join-on requires at least two inputs".into());
+    }
     // (input, upstream def, dbfield override) per selected field, in order
     let mut selected: Vec<(&Input, &Value, Option<String>)> = Vec::new();
-    for req in fields {
-        let first = inputs.iter().find_map(|i| {
-            i.fields
-                .iter()
-                .find(|f| f["name"].as_str().is_some_and(|n| field_eq(n, req.name())))
-                .map(|f| (i, f))
-        });
-        let Some((input, upstream)) = first else {
-            return Err(format!("field {:?} is not in any input model", req.name()));
-        };
-        let dbfield = match req {
-            FieldReq::Inherit { dbfield, .. } => dbfield.clone(),
-            FieldReq::Explicit(_) => {
-                return Err(format!(
-                    "field {:?}: declarative models take field types from the input; give names only (name=dbfield overrides the output column)",
-                    req.name()
-                ));
+    match fields {
+        None if inputs.len() == 1 => {
+            // These are already resolved field identities. Re-parsing their
+            // names as selectors would misread a literal name such as a.id.
+            selected.extend(inputs[0].fields.iter().map(|field| (&inputs[0], field, None)));
+        }
+        None => return Err("--fields is required with multiple inputs".into()),
+        Some(fields) => {
+            for req in fields {
+                let (input_index, upstream) = resolve_input_field(inputs, req.name(), None, false)?;
+                let input = &inputs[input_index];
+                let dbfield = match req {
+                    FieldReq::Inherit { dbfield, .. } => dbfield.clone(),
+                    FieldReq::Explicit(_) => {
+                        return Err(format!(
+                            "field {:?}: declarative models take field types from the input; give names only (name=dbfield overrides the output column)",
+                            req.name()
+                        ));
+                    }
+                };
+                selected.push((input, upstream, dbfield));
             }
-        };
-        selected.push((input, upstream, dbfield));
+        }
     }
     let keep: Vec<String> = selected
         .iter()
         .map(|(_, f, _)| f["name"].as_str().unwrap_or("").to_string())
         .collect();
+    for (i, name) in keep.iter().enumerate() {
+        if keep[..i].iter().any(|other| field_eq(other, name)) {
+            return Err(format!(
+                "output field {:?} was selected more than once; use a spec to rename duplicate output fields",
+                name
+            ));
+        }
+    }
+    // Output resolves to wire id "default" regardless of its spec key.
+    // Keep source identities separate from user-visible aliases so a model
+    // named default.tbl cannot claim the output's wire id.
+    let mut node_keys = std::collections::HashSet::from(["default".to_string()]);
+    let source_keys: Vec<_> = inputs.iter().map(|input| fresh_key(&input.alias, &mut node_keys)).collect();
+    let join_key = fresh_key("join", &mut node_keys);
+    let select_key = fresh_key("select", &mut node_keys);
+    let output_key = fresh_key("out", &mut node_keys);
     let mut nodes: Vec<Value> = inputs
         .iter()
-        .map(|i| {
-            json!({"key": i.alias, "type": "ModelTable", "alias": i.alias,
+        .zip(&source_keys)
+        .map(|(i, key)| {
+            json!({"key": key, "type": "ModelTable", "alias": i.alias,
                    "config": {"moduleTablePath": i.reference, "devQueryFixedRows": true,
                               "devFixedRowCount": 100000},
                    "fields": i.fields})
@@ -390,23 +519,12 @@ pub fn dsl_spec(
             })
             .collect::<Vec<_>>()
     });
-    let mut out_node = json!({"key": "out", "type": "Output", "alias": "模型输出"});
+    let mut out_node = json!({"key": output_key, "type": "Output", "alias": "模型输出"});
     if let Some(of) = output_fields {
         out_node["fields"] = json!(of);
     }
-    let head = if inputs.len() == 2 {
-        let on = join_on.ok_or("two inputs need --join-on, e.g. key or left.KEY=right.KEY")?;
-        let (l, r) = (&inputs[0].alias, &inputs[1].alias);
-        let (le, re) = match on.split_once('=') {
-            Some((a, b)) => (a.trim().to_string(), b.trim().to_string()),
-            None => (format!("{}.{}", l, on.trim()), format!("{}.{}", r, on.trim())),
-        };
-        let qualify = |e: String, default_alias: &str| match e.rsplit_once('.') {
-            Some((a, f)) => (a.to_string(), f.to_string()),
-            None => (default_alias.to_string(), e),
-        };
-        let (la, lf) = qualify(le, l);
-        let (ra, rf) = qualify(re, r);
+    let head = if inputs.len() >= 2 {
+        let conditions = join_conditions(inputs, join_on, join_type)?;
         // name-only Join field refs; inputNode only when several inputs
         // carry the same field name (Unicode-aware fold)
         let jfields: Vec<Value> = selected
@@ -430,17 +548,14 @@ pub fn dsl_spec(
             })
             .collect();
         nodes.push(json!({
-            "key": "join", "type": "Join", "alias": "关联", "inputs": [l, r],
-            "config": {"joinConditions": [{
-                "joinType": join_type, "leftTable": la, "rightTable": ra,
-                "clauses": [{"leftExp": format!("[{}].[{}]", la, lf), "operator": "=",
-                             "rightExp": format!("[{}].[{}]", ra, rf)}]
-            }]},
+            "key": join_key, "type": "Join", "alias": "关联",
+            "inputs": source_keys,
+            "config": {"joinConditions": conditions},
             "fields": jfields,
         }));
-        nodes.push(json!({"key": "select", "type": "Select", "alias": "列加工",
-                          "inputs": ["join"]}));
-        "select"
+        nodes.push(json!({"key": select_key, "type": "Select", "alias": "列加工",
+                          "inputs": [join_key]}));
+        select_key
     } else {
         // a Select's fields follow its input; unselected fields are dropped
         // with a RemoveField step (omitted entirely when nothing is dropped)
@@ -450,17 +565,195 @@ pub fn dsl_spec(
             .filter_map(|f| f["name"].as_str())
             .filter(|n| !keep.iter().any(|k| field_eq(k, n)))
             .collect();
-        let mut sel = json!({"key": "select", "type": "Select", "alias": "列加工",
-                             "inputs": [inputs[0].alias]});
+        let mut sel = json!({"key": select_key, "type": "Select", "alias": "列加工",
+                             "inputs": [source_keys[0]]});
         if !drop.is_empty() {
             sel["steps"] = json!([{ "type": "RemoveField", "fields": drop }]);
         }
         nodes.push(sel);
-        "select"
+        select_key
     };
     out_node["inputs"] = json!([head]);
     nodes.push(out_node);
     Ok(wrap(c, nodes))
+}
+
+fn fresh_key(base: &str, used: &mut std::collections::HashSet<String>) -> String {
+    let mut key = base.to_string();
+    let mut suffix = 1;
+    while !used.insert(key.clone()) {
+        key = format!("{}{}", base, suffix);
+        suffix += 1;
+    }
+    key
+}
+
+fn resolve_input_field<'a>(
+    inputs: &'a [Input],
+    value: &str,
+    default_input: Option<usize>,
+    require_qualified: bool,
+) -> Result<(usize, &'a Value), String> {
+    let value = value.trim();
+    let (has_qualifier, candidates) = input_field_candidates(inputs, value, default_input, require_qualified);
+    if require_qualified && !has_qualifier {
+        return Err(format!(
+            "join field {:?} must be qualified as alias.field with more than two inputs",
+            value
+        ));
+    }
+    match candidates.as_slice() {
+        [(input, field)] => Ok((*input, &inputs[*input].fields[*field])),
+        [] => Err(format!("field {:?} is not in its input model(s)", value)),
+        many => {
+            let sources: Vec<_> = many.iter().map(|(input, field)| {
+                format!("alias {:?}, field {:?}", inputs[*input].alias, inputs[*input].fields[*field]["name"])
+            }).collect();
+            Err(format!(
+                "field {:?} is ambiguous across {:?}; qualify it as alias.field or choose distinct input aliases",
+                value, sources
+            ))
+        }
+    }
+}
+
+fn input_field_candidates(
+    inputs: &[Input],
+    value: &str,
+    default_input: Option<usize>,
+    require_qualified: bool,
+) -> (bool, Vec<(usize, usize)>) {
+    let value = value.trim();
+    let mut candidates: Vec<(usize, usize)> = Vec::new();
+    let mut has_qualifier = false;
+    for (at, _) in value.match_indices('.') {
+        for (input_index, input) in inputs.iter().enumerate() {
+            if !field_eq(&input.alias, &value[..at]) {
+                continue;
+            }
+            has_qualifier = true;
+            for (field_index, field) in input.fields.iter().enumerate() {
+                if field.get("name").and_then(Value::as_str)
+                    .is_some_and(|name| field_eq(name, value[at + 1..].trim()))
+                {
+                    candidates.push((input_index, field_index));
+                }
+            }
+        }
+    }
+    // A literal dotted field name can also be valid. Do not silently
+    // prefer the longest alias or a qualified interpretation over it.
+    if !require_qualified {
+        for (input_index, input) in inputs.iter().enumerate() {
+            if default_input.is_some_and(|default| default != input_index) {
+                continue;
+            }
+            for (field_index, field) in input.fields.iter().enumerate() {
+                if field.get("name").and_then(Value::as_str).is_some_and(|name| field_eq(name, value)) {
+                    let candidate = (input_index, field_index);
+                    if !candidates.contains(&candidate) {
+                        candidates.push(candidate);
+                    }
+                }
+            }
+        }
+    }
+    (has_qualifier, candidates)
+}
+
+fn bracket_name(name: &str) -> String {
+    format!("[{}]", name.replace(']', "]]"))
+}
+
+/// Preserve the user's join order. Each directed table pair is one edge;
+/// subsequent edges must attach a new right input to the existing left
+/// relation. Repeated edges append clauses (AND), never extra joins.
+fn join_conditions(inputs: &[Input], conditions: &[String], join_type: &str) -> Result<Vec<Value>, String> {
+    if conditions.is_empty() {
+        return Err("multiple inputs need --join-on, e.g. left.KEY=right.KEY".into());
+    }
+    if !crate::model::JOIN_TYPES.contains(&join_type) {
+        return Err(format!("unknown --join-type {:?}", join_type));
+    }
+    let mut edges: Vec<(usize, usize, Vec<Value>)> = Vec::new();
+    for condition in conditions {
+        // Every '=' may belong to a logical field name or be the join
+        // operator. Resolve both sides against inputs before choosing it.
+        let mut interpretations = Vec::new();
+        let mut consider = |left: &str, right: &str| {
+            let (_, lefts) = input_field_candidates(inputs, left, Some(0), inputs.len() > 2);
+            let (_, rights) = input_field_candidates(inputs, right, Some(1), inputs.len() > 2);
+            for l in &lefts {
+                for r in &rights {
+                    if !interpretations.contains(&(*l, *r)) {
+                        interpretations.push((*l, *r));
+                    }
+                }
+            }
+        };
+        for (at, _) in condition.match_indices('=') {
+            consider(&condition[..at], &condition[at + 1..]);
+        }
+        if inputs.len() == 2 {
+            consider(condition, condition);
+        }
+        let ((left_index, left_field_index), (right_index, right_field_index)) = match interpretations.as_slice() {
+            [only] => *only,
+            [] => return Err(format!(
+                "cannot resolve --join-on {:?}: use known alias.field=alias.field names (both sides qualified with more than two inputs); use a full spec for expressions",
+                condition
+            )),
+            _ => return Err(format!(
+                "--join-on {:?} is ambiguous across known fields or '=' splits; choose distinct input aliases or use a full spec with explicit clauses",
+                condition
+            )),
+        };
+        let left_field = &inputs[left_index].fields[left_field_index];
+        let right_field = &inputs[right_index].fields[right_field_index];
+        if left_index == right_index {
+            return Err(format!("join condition {:?} must connect two different inputs", condition));
+        }
+        let clause = json!({
+            "leftExp": format!("{}.{}", bracket_name(&inputs[left_index].alias),
+                bracket_name(left_field["name"].as_str().unwrap_or(""))),
+            "operator": "=",
+            "rightExp": format!("{}.{}", bracket_name(&inputs[right_index].alias),
+                bracket_name(right_field["name"].as_str().unwrap_or(""))),
+        });
+        if let Some((_, _, clauses)) = edges.iter_mut().find(|(l, r, _)| *l == left_index && *r == right_index) {
+            if clauses.contains(&clause) {
+                return Err(format!("duplicate --join-on condition {:?}", condition));
+            }
+            clauses.push(clause);
+        } else {
+            edges.push((left_index, right_index, vec![clause]));
+        }
+    }
+    if edges.len() != inputs.len() - 1 {
+        return Err(format!(
+            "{} inputs need {} distinct table-pair joins, got {}; repeat a pair only for composite keys",
+            inputs.len(), inputs.len() - 1, edges.len()
+        ));
+    }
+    let mut joined = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (left, right, clauses) in edges {
+        if joined.is_empty() {
+            joined.insert(left);
+        }
+        if !joined.contains(&left) || !joined.insert(right) {
+            return Err(format!(
+                "join {} -> {} does not attach a new right input to the current left relation; order --join-on edges explicitly",
+                inputs[left].alias, inputs[right].alias
+            ));
+        }
+        out.push(json!({"leftTable":inputs[left].alias, "rightTable":inputs[right].alias,
+            "joinType":join_type, "clauses":clauses}));
+    }
+    if joined.len() != inputs.len() {
+        return Err("join conditions do not connect every input".into());
+    }
+    Ok(out)
 }
 
 fn ts_string(value: &str) -> String {
@@ -499,7 +792,8 @@ pub fn fields_ts(fields: &[FieldReq]) -> String {
         .join("\n")
 }
 
-const PLACEHOLDER_TMPL: &str = r#"/**
+const PLACEHOLDER_TMPL: &str = r#"// tblgen: readiness=placeholder
+/**
  * {{title_comment}}（占位）
  *
  * 物理表：{{table_comment}}
@@ -530,7 +824,8 @@ function onProcessData(context: IDataFlowScriptNodeContext): DbTableInfo | any[]
 }
 "#;
 
-const TRANSFORM_TMPL: &str = r#"/**
+const TRANSFORM_TMPL: &str = r#"// tblgen: readiness=transform-incomplete
+/**
  * {{title_comment}}
  *
  * 物理表：{{table_comment}}
@@ -544,6 +839,8 @@ let fieldsInfo: DbFieldInfo[] = [
 
 // 设计器预览时最多写出的行数，正式运行不截断
 const PREVIEW_MAX_ROWS = 200;
+// 补齐映射和写出后再启用，并删除文件顶部的未完成标记。
+const TRANSFORM_READY = false;
 
 function onProcessFields(context: IDataFlowScriptNodeContext): DbFieldInfo[] {
   return fieldsInfo;
@@ -571,6 +868,12 @@ function str(value: any): string {
  * 转换加工：逐行读上游输入，按字段顺序写出。在此补齐映射与计算逻辑。
  */
 function onProcessData(context: IDataFlowScriptNodeContext): DbTableInfo | any[][] {
+  if (!TRANSFORM_READY) {
+    if (context.isPreview) {
+      return null;
+    }
+    throw new Error({{transform_error_string}});
+  }
   let output = context.getOutput();
   if (context.getInputCount() === 0) {
     if (context.isPreview) {
@@ -586,7 +889,7 @@ function onProcessData(context: IDataFlowScriptNodeContext): DbTableInfo | any[]
     let row = input.nextRow();
     // TODO：按目标字段逐个取值计算后写出，示例：
     // output.writeRow([str(cell(row, idx, "SRC_FIELD"))]);
-    written++;
+    // written++;
     if (maxRows > 0 && written >= maxRows) {
       console.info("预览模式：已写出 " + written + " 行，停止继续写出");
       break;
@@ -612,6 +915,7 @@ pub fn script_source(transform: bool, cn: &str, physical: &str, note: &str, fiel
             "fields" => fields_ts(fields),
             "error_string" if transform => ts_string(&format!("{physical} 未连线：请将上游模型连到本脚本节点")),
             "error_string" => ts_string(&format!("占位模型未接入：{physical} 数据来源确认后补齐加工")),
+            "transform_error_string" => ts_string(&format!("转换模板未实现：{physical} 请补齐映射与写出逻辑")),
             "written_prefix_string" => ts_string(&format!("{physical} 写出 ")),
             _ => unreachable!("unknown script template slot: {slot}"),
         };
@@ -686,13 +990,17 @@ mod tests {
             let (_, error) = body.split_once("throw new Error(").unwrap();
             let (error, _) = error.split_once(");\n").unwrap();
             let expected = if transform {
-                format!("{physical} 未连线：请将上游模型连到本脚本节点")
+                format!("转换模板未实现：{physical} 请补齐映射与写出逻辑")
             } else {
                 format!("占位模型未接入：{physical} 数据来源确认后补齐加工")
             };
             assert!(!error.contains(['\u{2028}', '\u{2029}']));
             assert_eq!(serde_json::from_str::<String>(error).unwrap(), expected);
             if transform {
+                let (_, missing_input) = body.rsplit_once("throw new Error(").unwrap();
+                let (missing_input, _) = missing_input.split_once(");\n").unwrap();
+                assert_eq!(serde_json::from_str::<String>(missing_input).unwrap(),
+                    format!("{physical} 未连线：请将上游模型连到本脚本节点"));
                 let (_, log) = body.rsplit_once("console.info(").unwrap();
                 let (prefix, _) = log.split_once(" + written").unwrap();
                 assert_eq!(serde_json::from_str::<String>(prefix).unwrap(), format!("{physical} 写出 "));
@@ -823,7 +1131,7 @@ mod tests {
                 input("l", vec![shared.clone()]),
                 input("r", vec![shared.clone(), only_b.clone()]),
             ],
-            Some(&parse_fields("k,w", true).unwrap()),
+            Some(&parse_fields("l.k,w", true).unwrap()),
             Some("k"),
             "InnerJoin",
         )

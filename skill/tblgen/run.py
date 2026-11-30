@@ -413,6 +413,10 @@ def main():
     try:
         if args and args[0] == 'update':
             current, _ = load_release()
+            if os.environ.get(f'{ENV}_BIN'):
+                print(f'{TOOL} launcher: local {ENV}_BIN override active; '
+                      f'remote version not checked (bundle {current})')
+                return 0
             result = check_latest(force=True)
             if result is None:
                 print(f'{TOOL} launcher: already tracking latest {current}')

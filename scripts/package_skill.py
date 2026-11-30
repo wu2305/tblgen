@@ -31,7 +31,7 @@ SKILL_DIR = ROOT / 'skill' / 'tblgen'
 # binary filename suffix == manifest sha256 key (matches run.py PLATFORMS)
 ASSETS = ['linux-amd64', 'macos-arm64', 'windows-amd64.exe']
 # business examples referenced by SKILL.md, shipped under tblgen/examples/
-EXAMPLES = ['budget', 'property-model-long']
+EXAMPLES = ['budget', 'property-model-long', 'filter', 'join', 'sql']
 TAG_RE = re.compile(r'v\d+\.\d+\.\d+')
 
 

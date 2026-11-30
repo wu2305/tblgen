@@ -1465,20 +1465,28 @@ fn experiment_spec_end_to_end() {
 }
 
 // ---------------------------------------------------------------------------
-// real server-saved .tbl fixtures: decompile -> generate must be exact
+// Real server-saved fixtures retain their supported representation contract:
+// generated nodes normalize only timestamps; opaque archives are verbatim.
 // ---------------------------------------------------------------------------
 
 #[test]
 fn real_tbl_fixtures_roundtrip_exactly() {
-    for name in ["dataflow_pres.tbl", "dataflow_sql.tbl"] {
+    for (name, expected_form) in [("dataflow_pres.tbl", "archive"), ("dataflow_sql.tbl", "nodes")] {
         let wire: Value = fixture(name);
         let spec = decompile(&wire)
             .unwrap_or_else(|d| panic!("{} decompile failed: {}", name, d.to_json()));
+        assert!(spec.get(expected_form).is_some(), "{} must use {} form: {}", name, expected_form, spec);
         let regen = generate(&spec)
             .unwrap_or_else(|d| panic!("{} regenerate failed: {}", name, d.to_json()));
+        let mut expected = wire;
+        if expected_form == "nodes" {
+            for node in expected["dataFlow"]["nodes"].as_object_mut().unwrap().values_mut() {
+                node.as_object_mut().unwrap().remove("lastModifyTime");
+            }
+        }
         assert_eq!(
-            regen, wire,
-            "{} must round-trip as equal JSON (incl. version/lastModifyTime)",
+            regen, expected,
+            "{} must round-trip exactly under its timestamp contract",
             name
         );
     }

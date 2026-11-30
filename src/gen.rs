@@ -575,7 +575,7 @@ fn validate_generated_inner<'a>(
 ) -> Vec<NodeDesc<'a>> {
     let spec_start = profile_start(&profile);
     // closed top-level keys for generated form
-    const ALLOWED_TOP: [&str; 7] = [
+    const ALLOWED_TOP: [&str; 8] = [
         "format",
         "version",
         "properties",
@@ -583,6 +583,7 @@ fn validate_generated_inner<'a>(
         "subProcesses",
         "nodes",
         "raw",
+        "wire",
     ];
     if let Some(obj) = spec.as_object() {
         for k in obj.keys() {
@@ -605,6 +606,8 @@ fn validate_generated_inner<'a>(
         }
     }
     validate_properties(spec, diags);
+    validate_wire_hints(spec.get("wire"), "/wire", None, diags);
+    diags.extend(crate::expr::check_spec_expressions(spec));
     validate_parameters(spec, diags);
     validate_subprocesses(spec, diags);
     if let Some(raw) = spec.get("raw") {
@@ -641,6 +644,58 @@ fn validate_generated_inner<'a>(
     validate_graph_semantics(spec, &descs, diags);
     profile_stage!(profile, graph_semantics_ns, graph_start);
     descs
+}
+
+/// Saving-style hints never override a field value. They retain optional
+/// mirrors/empty lists and omit optional derived lineage after computation.
+/// Array scopes are separate because designers may omit origins in `fields`
+/// while saving them in the dimensions/measures mirrors.
+fn validate_wire_hints(v: Option<&Value>, path: &str, ty: Option<&str>, diags: &mut Vec<Diag>) {
+    let Some(v) = v else { return; };
+    let Some(obj) = v.as_object() else {
+        diags.push(Diag::spec(path, "structure.wire", "wire must be an object"));
+        return;
+    };
+    let scopes: &[&str] = if ty.is_some() {
+        &["fields", "dimensions", "measures"]
+    } else {
+        &["dimensions", "measures"]
+    };
+    for (key, value) in obj {
+        let p = format!("{}/{}", path, ptr_escape(key));
+        let mode = value.as_str();
+        let ok = match key.as_str() {
+            "dimensions" | "measures" => mode == Some("present") || (ty.is_some() && mode == Some("omit")),
+            "fields" => matches!(ty, Some("Select" | "Output")) && mode == Some("omit"),
+            "steps" | "stepCount" | "inputNodes" => ty.is_some() && mode == Some("present"),
+            "stepOrigins" => ty == Some("Select") && mode == Some("omit"),
+            "fieldOmissions" => {
+                if let Some(arrays) = value.as_object() {
+                    arrays.iter().all(|(array, fields)| {
+                        scopes.contains(&array.as_str()) && fields.as_object().is_some_and(|fs| {
+                            fs.iter().all(|(name, omitted)| {
+                                !name.is_empty() && omitted.as_object().is_some_and(|keys| {
+                                    !keys.is_empty() && keys.iter().all(|(k, guard)| {
+                                        (matches!(k.as_str(), "originalNode" | "originalField") && guard.is_string())
+                                            || (matches!(k.as_str(), "length" | "decimal") && (guard.is_i64() || guard.is_u64()))
+                                            || (ty.is_none() && k == "inputField" && guard.is_string())
+                                    })
+                                })
+                            })
+                        })
+                    })
+                } else { false }
+            }
+            "fieldInputNodes" => ty == Some("Select") && value.as_object().is_some_and(|arrays| {
+                arrays.iter().all(|(array, fields)| scopes.contains(&array.as_str())
+                    && fields.as_array().is_some_and(|fs| fs.iter().all(|f| f.as_str().is_some_and(|s| !s.is_empty()))))
+            }),
+            _ => false,
+        };
+        if !ok {
+            diags.push(Diag::spec(p, "structure.wire", "unsupported wire hint or value; hints may only retain optional serialization and derived lineage presence"));
+        }
+    }
 }
 
 fn validate_node_entry(n: &Value, i: usize, diags: &mut Vec<Diag>) {
@@ -709,6 +764,13 @@ fn validate_node_entry(n: &Value, i: usize, diags: &mut Vec<Diag>) {
             format!("node type {} has no typed semantics; use rawNode", ty),
         ));
         return;
+    }
+    validate_wire_hints(n.get("wire"), &format!("{}/wire", path), Some(ty), diags);
+    if let Some(policy) = n.get("originPolicy") {
+        if ty != "Output" || policy.as_str() != Some("creation") {
+            diags.push(Diag::spec(format!("{}/originPolicy", path), "structure.node.originPolicy",
+                "originPolicy is only valid on Output and must be \"creation\""));
+        }
     }
     for k in ["key", "alias", "id"] {
         if let Some(v) = n.get(k) {
@@ -844,6 +906,8 @@ fn validate_field_scalars(f: &Value, path: &str, diags: &mut Vec<Diag>) {
         "originalNode",
         "exp",
         "dateFormat",
+        "dateKeyValueFormat",
+        "periodType",
         "aggType",
         "desc",
     ] {
@@ -857,7 +921,7 @@ fn validate_field_scalars(f: &Value, path: &str, diags: &mut Vec<Diag>) {
             }
         }
     }
-    for k in ["isDimension", "extractable", "hidden"] {
+    for k in ["isDimension", "extractable", "hidden", "isPrimaryKey"] {
         if let Some(v) = f.get(k) {
             if !v.is_boolean() {
                 diags.push(Diag::spec(
@@ -2059,7 +2123,7 @@ pub fn run_mode_warnings(
 
 fn prop_kind_desc(kind: PropKind) -> &'static str {
     match kind {
-        PropKind::ModelDataType => "\"DataFlow\" for generated specs",
+        PropKind::ModelDataType => "\"DataFlow\" or \"Ods\" for generated specs",
         PropKind::Bool => "a boolean",
         PropKind::Str => "a string",
         PropKind::StrList => "an array of strings",
@@ -2924,10 +2988,13 @@ fn emit_generated_wire<'a>(
 
     // emit nodes
     let mut nodes_map = Map::new();
+    let aliases: HashMap<String, String> = descs.iter()
+        .map(|d| (d.wire_key.clone(), node_alias(d))).collect();
     for d in &mut descs {
+        let input_alias = d.inputs_wire.first().and_then(|id| aliases.get(id)).map(String::as_str);
         let body = match d.body {
             NodeBody::Raw(raw) => raw.clone(), // verbatim, never mutated
-            NodeBody::Typed(sn) => match emit_typed_node(sn, d) {
+            NodeBody::Typed(sn) => match emit_typed_node(sn, d, input_alias) {
                 Ok(b) => b,
                 Err(e) => {
                     diags.push(e);
@@ -2982,6 +3049,7 @@ fn emit_generated_wire<'a>(
     if !top_measures.is_empty() {
         tbl.insert("measures".into(), Value::Array(top_measures));
     }
+    apply_wire_hints(spec, &mut tbl, None);
     tbl.insert("dataFlow".into(), Value::Object(flow));
     // top raw merge (collisions already validated)
     if let Some(raw) = spec.get("raw").and_then(Value::as_object) {
@@ -3349,7 +3417,7 @@ fn compute_output_fields(
                 let fields = declared.iter().map(emit_computed).collect();
                 return (
                     Some(ComputedNode {
-                        fields,
+                        fields: output_origin_policy(sn, fields, pred),
                         step_hints: Vec::new(),
                     }),
                     None,
@@ -3368,7 +3436,7 @@ fn compute_output_fields(
             Ok(fields) => {
                 return (
                     Some(ComputedNode {
-                        fields,
+                        fields: output_origin_policy(sn, fields, pred),
                         step_hints: Vec::new(),
                     }),
                     None,
@@ -3393,11 +3461,76 @@ fn compute_output_fields(
         .collect();
     (
         Some(ComputedNode {
-            fields: out,
+            fields: output_origin_policy(sn, out, pred),
             step_hints: Vec::new(),
         }),
         None,
     )
+}
+
+/// Optional designer provenance: the immediate producer of a field born in
+/// a typed AddField/ColToRow operation. The existing root-source policy is
+/// unchanged unless an Output explicitly selects this representation.
+fn output_origin_policy(sn: &Value, mut fields: Vec<Value>, pred: &NodeDesc) -> Vec<Value> {
+    if sn.get("originPolicy").and_then(Value::as_str) != Some("creation") { return fields; }
+    let Some(predecessor_fields) = pred.out_fields.as_ref() else { return fields; };
+    for field in &mut fields {
+        if has_exp(field) { continue; }
+        let Some(input) = field.get("inputField").and_then(Value::as_str) else { continue; };
+        let matches: Vec<_> = predecessor_fields.iter().filter(|f|
+            f.get("name").and_then(Value::as_str).is_some_and(|name| field_eq(name, input))).collect();
+        if matches.len() != 1 { continue; }
+        let name = matches[0].get("name").and_then(Value::as_str).unwrap();
+        if local_field_creator(pred, name) {
+            let map = field.as_object_mut().unwrap();
+            map.insert("originalNode".into(), Value::from(node_alias(pred)));
+            map.insert("originalField".into(), Value::from(name));
+        }
+    }
+    fields
+}
+
+fn local_field_creator(pred: &NodeDesc, name: &str) -> bool {
+    let NodeBody::Typed(sn) = pred.body else { return false; };
+    match pred.ty.as_deref() {
+        Some("ColToRow") => {
+            let (Some(headers), Some(rows)) = (
+                sn.pointer("/config/colToRowInfo/headers").and_then(Value::as_array),
+                sn.pointer("/config/colToRowInfo/valuesArray").and_then(Value::as_array),
+            ) else { return false; };
+            // Empty headers or mappings compile as passthrough. A header
+            // only creates a field when the pivot is actually enabled;
+            // normal spec/wire validation checks the cell types/references.
+            !headers.is_empty() && !rows.is_empty()
+                && rows.iter().all(|row| row.as_array().is_some_and(|r| r.len() == headers.len()))
+                && headers.iter().filter_map(Value::as_str).any(|h| field_eq(h, name))
+        }
+        Some("Select") => {
+            let Some(steps) = sn.get("steps").and_then(Value::as_array) else { return false; };
+            let mut created: HashSet<String> = HashSet::new();
+            for step in steps {
+                let ty = step.get("type").and_then(Value::as_str).unwrap_or("");
+                // No guesses beyond a completely understood step sequence.
+                if step.get("rawStep").is_some() || !step_supported(ty) || matches!(ty, "SplitField" | "Text2Id") { return false; }
+                let selected: Vec<String> = step.get("fields").and_then(Value::as_array).into_iter().flatten()
+                    .filter_map(Value::as_str).map(str::to_uppercase).collect();
+                match ty {
+                    "AddField" => {
+                        if let Some(n) = step.pointer("/addField/name").and_then(Value::as_str) { created.insert(n.to_uppercase()); }
+                    }
+                    "RemoveField" => { for n in selected { created.remove(&n); } }
+                    "Refactor" => {
+                        if let (Some(old), Some(new)) = (selected.first(), step.pointer("/refactor/rename").and_then(Value::as_str).filter(|s| !s.is_empty())) {
+                            if created.remove(old) { created.insert(new.to_uppercase()); }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            created.contains(&name.to_uppercase())
+        }
+        _ => false,
+    }
 }
 
 /// Identity projection for Output: strip exp/aggType/lineage, set
@@ -4628,7 +4761,7 @@ fn fill_fileinput_identity(fields: &mut [Value]) {
     }
 }
 
-fn emit_typed_node(sn: &Value, d: &mut NodeDesc) -> Result<Value, Diag> {
+fn emit_typed_node(sn: &Value, d: &mut NodeDesc, input_alias: Option<&str>) -> Result<Value, Diag> {
     let ty = d.ty.as_deref().unwrap_or("");
     let mut body = Map::new();
     body.insert("type".into(), Value::String(ty.to_string()));
@@ -4748,7 +4881,64 @@ fn emit_typed_node(sn: &Value, d: &mut NodeDesc) -> Result<Value, Diag> {
             body.insert(k.clone(), v.clone());
         }
     }
+    apply_wire_hints(sn, &mut body, input_alias);
     Ok(Value::Object(body))
+}
+
+/// Apply serialization choices only after the complete semantic fields have
+/// been computed. Guard values can suppress unchanged derived metadata;
+/// neither field arrays nor lineage values can be overwritten by a hint.
+fn apply_wire_hints(spec: &Value, body: &mut Map<String, Value>, input_alias: Option<&str>) {
+    let Some(hints) = spec.get("wire").and_then(Value::as_object) else { return; };
+    if let Some(arrays) = hints.get("fieldOmissions").and_then(Value::as_object) {
+        for (array, omissions) in arrays {
+            let Some(fields) = body.get_mut(array).and_then(Value::as_array_mut) else { continue; };
+            for field in fields {
+                let Some(name) = field.get("name").and_then(Value::as_str) else { continue; };
+                let Some(keys) = omissions.get(name).and_then(Value::as_object) else { continue; };
+                if let Some(f) = field.as_object_mut() {
+                    // A changed derivation invalidates the saving-style
+                    // omission, so edited metadata is never silently lost.
+                    for (key, guard) in keys {
+                        if f.get(key) == Some(guard) { f.remove(key); }
+                    }
+                }
+            }
+        }
+    }
+    if let (Some(alias), Some(arrays)) = (input_alias, hints.get("fieldInputNodes").and_then(Value::as_object)) {
+        for (array, names) in arrays {
+            let Some(names) = names.as_array() else { continue; };
+            let Some(fields) = body.get_mut(array).and_then(Value::as_array_mut) else { continue; };
+            for field in fields {
+                let selected = field.get("name").is_some_and(|n| names.contains(n));
+                if selected && field.get("inputField").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) && !has_exp(field) {
+                    field.as_object_mut().unwrap().insert("inputNode".into(), Value::from(alias));
+                }
+            }
+        }
+    }
+    for key in ["fields", "dimensions", "measures", "steps", "inputNodes"] {
+        match hints.get(key).and_then(Value::as_str) {
+            Some("omit") => { body.remove(key); }
+            Some("present") => { body.entry(key).or_insert_with(|| Value::Array(Vec::new())); }
+            _ => {}
+        }
+    }
+    if hints.get("stepCount").and_then(Value::as_str) == Some("present") {
+        let count = body.get("steps").and_then(Value::as_array).map_or(0, Vec::len) as u64;
+        let requested = spec.pointer("/config/stepCount").and_then(Value::as_u64).unwrap_or(0);
+        body.insert("stepCount".into(), Value::from(count.max(requested)));
+    }
+    if hints.get("stepOrigins").and_then(Value::as_str) == Some("omit") {
+        if let (Some(declared), Some(emitted)) = (spec.get("steps").and_then(Value::as_array), body.get_mut("steps").and_then(Value::as_array_mut)) {
+            for (d, e) in declared.iter().zip(emitted) {
+                if d.get("type").and_then(Value::as_str) == Some("Refactor") {
+                    if let Some(step) = e.as_object_mut() { step.remove("originFieldInfo"); }
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn partition_fields(fields: &[Value]) -> (Vec<Value>, Vec<Value>) {
@@ -4851,7 +5041,9 @@ fn emit_properties(spec: &Value) -> Result<Value, Diag> {
             }
         }
     }
-    m.insert("modelDataType".into(), Value::String("DataFlow".into()));
+    let model_type = spec.pointer("/properties/modelDataType")
+        .and_then(Value::as_str).unwrap_or("DataFlow");
+    m.insert("modelDataType".into(), Value::from(model_type));
     Ok(Value::Object(m))
 }
 

@@ -68,13 +68,13 @@ fn field_ref_schema() -> Value {
 // $defs
 // ---------------------------------------------------------------------------
 
-/// Field object: the 16 proved scalar keys, closed.
+/// Field object: the supported loader/designer scalar keys, closed.
 fn field_def() -> Value {
     let mut fp = Map::new();
     for k in FIELD_KEYS {
         let v = match *k {
-            "isDimension" | "extractable" | "hidden" => bool_s(),
-            "length" | "decimal" => num_s(),
+            "isDimension" | "extractable" | "hidden" | "isPrimaryKey" => bool_s(),
+            "length" | "decimal" => int_s(),
             _ => str_s(),
         };
         fp.insert((*k).to_string(), v);
@@ -89,8 +89,8 @@ fn join_field_def() -> Value {
     let mut fp = Map::new();
     for k in FIELD_KEYS {
         let v = match *k {
-            "isDimension" | "extractable" | "hidden" => bool_s(),
-            "length" | "decimal" => num_s(),
+            "isDimension" | "extractable" | "hidden" | "isPrimaryKey" => bool_s(),
+            "length" | "decimal" => int_s(),
             _ => str_s(),
         };
         fp.insert((*k).to_string(), v);
@@ -460,6 +460,43 @@ fn config_schema(ty: &str) -> Value {
 // Node schema — one closed object per supported node type + rawNode.
 // ---------------------------------------------------------------------------
 
+fn wire_schema(ty: Option<&str>) -> Value {
+    let mut p = Map::new();
+    let presence = if ty.is_some() { json!({"enum": ["omit", "present"]}) } else { json!({"const": "present"}) };
+    p.insert("dimensions".into(), presence.clone());
+    p.insert("measures".into(), presence);
+    if matches!(ty, Some("Select" | "Output")) {
+        p.insert("fields".into(), json!({"const": "omit"}));
+    }
+    if ty.is_some() {
+        for key in ["steps", "stepCount", "inputNodes"] {
+            p.insert(key.into(), json!({"const": "present"}));
+        }
+    }
+    let mut guards = Map::new();
+    for key in ["originalNode", "originalField"] { guards.insert(key.into(), str_s()); }
+    for key in ["length", "decimal"] { guards.insert(key.into(), int_s()); }
+    if ty.is_none() { guards.insert("inputField".into(), str_s()); }
+    let mut guards = obj(Value::Object(guards), &[]);
+    guards.as_object_mut().unwrap().insert("minProperties".into(), json!(1));
+    let scopes: &[&str] = if ty.is_some() { &["fields", "dimensions", "measures"] } else { &["dimensions", "measures"] };
+    let mut omissions = Map::new();
+    for scope in scopes {
+        omissions.insert((*scope).into(), json!({
+            "type": "object", "propertyNames": {"minLength": 1},
+            "additionalProperties": guards
+        }));
+    }
+    p.insert("fieldOmissions".into(), obj(Value::Object(omissions), &[]));
+    if ty == Some("Select") {
+        p.insert("stepOrigins".into(), json!({"const": "omit"}));
+        let mut arrays = Map::new();
+        for scope in scopes { arrays.insert((*scope).into(), strarr()); }
+        p.insert("fieldInputNodes".into(), obj(Value::Object(arrays), &[]));
+    }
+    obj(Value::Object(p), &[])
+}
+
 fn node_typed_schema(ty: &str) -> Value {
     let mut np = Map::new();
     np.insert("key".into(), str_s());
@@ -488,6 +525,11 @@ fn node_typed_schema(ty: &str) -> Value {
         );
     }
     np.insert("raw".into(), any_obj());
+    np.insert("wire".into(), wire_schema(Some(ty)));
+    if ty == "Output" {
+        np.insert("originPolicy".into(), json!({"const": "creation", "description":
+            "Opt-in provenance for fields proven to be created by the immediate typed Select AddField or ColToRow predecessor. Existing source provenance stays unchanged; raw/opaque creators are never inferred."}));
+    }
     obj(Value::Object(np), &["type"])
 }
 
@@ -514,7 +556,7 @@ fn generated_form_schema() -> Value {
     let mut pp = Map::new();
     for (k, kind) in TYPED_PROPERTIES {
         let s = match kind {
-            PropKind::ModelDataType => json!({"const": "DataFlow"}),
+            PropKind::ModelDataType => json!({"enum": ["DataFlow", "Ods"]}),
             PropKind::Bool => bool_s(),
             PropKind::Str => str_s(),
             PropKind::StrList => json!({"type": "array", "items": {"type": "string"}}),
@@ -564,6 +606,7 @@ fn generated_form_schema() -> Value {
         json!({"type": "array", "items": node_schema()}),
     );
     gp.insert("raw".into(), any_obj());
+    gp.insert("wire".into(), wire_schema(None));
     obj(Value::Object(gp), &["format", "nodes"])
 }
 
@@ -602,7 +645,7 @@ pub fn schema_document() -> Value {
         "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "title": "tblgen spec format v1",
-            "description": "Closed typed spec for .tbl DataFlow models. Unknown node/step types and unrecognized payloads must use rawNode/rawStep/raw; archive and rawTable are verbatim snapshot forms. Config keys are per-node-type closed; the only permissive positions are the explicit raw escape hatches.",
+            "description": "Closed typed spec for graph-backed .tbl DataFlow and Ods models. Unknown node/step types and unrecognized payloads must use rawNode/rawStep/raw; archive and rawTable are verbatim snapshot forms. Optional wire hints retain saving style without overriding derived field values. Config keys are per-node-type closed; the only permissive positions are the explicit raw escape hatches.",
             "oneOf": [
                 generated_form_schema(),
                 archive_form_schema(),

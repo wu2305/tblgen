@@ -1,0 +1,120 @@
+{
+  "format": 1,
+  "properties": {
+    "datasource": "defdw",
+    "extractDataEnabled": false
+  },
+  "nodes": [
+    {
+      "key": "orders",
+      "type": "DbTable",
+      "alias": "orders",
+      "config": {
+        "datasource": "defdw",
+        "dbSchema": "public",
+        "dbTableName": "orders"
+      },
+      "fields": [
+        {
+          "name": "订单号",
+          "dbfield": "order_id",
+          "dataType": "C",
+          "isDimension": true,
+          "length": 40
+        },
+        {
+          "name": "门店键",
+          "dbfield": "store_id",
+          "dataType": "C",
+          "isDimension": true,
+          "length": 40
+        },
+        {
+          "name": "金额",
+          "dbfield": "amount",
+          "dataType": "N",
+          "isDimension": false,
+          "length": 18,
+          "decimal": 2
+        }
+      ]
+    },
+    {
+      "key": "stores",
+      "type": "DbTable",
+      "alias": "stores",
+      "config": {
+        "datasource": "defdw",
+        "dbSchema": "public",
+        "dbTableName": "stores"
+      },
+      "fields": [
+        {
+          "name": "门店键",
+          "dbfield": "id",
+          "dataType": "C",
+          "isDimension": true,
+          "length": 40
+        },
+        {
+          "name": "门店名称",
+          "dbfield": "store_name",
+          "dataType": "C",
+          "isDimension": true,
+          "length": 40
+        }
+      ]
+    },
+    {
+      "key": "joined",
+      "type": "Join",
+      "alias": "joined",
+      "inputs": [
+        "orders",
+        "stores"
+      ],
+      "config": {
+        "joinConditions": [
+          {
+            "leftTable": "orders",
+            "rightTable": "stores",
+            "joinType": "LeftJoin",
+            "clauses": [
+              {
+                "leftExp": "[orders].[门店键]",
+                "operator": "=",
+                "rightExp": "[stores].[门店键]"
+              }
+            ]
+          }
+        ]
+      },
+      "fields": [
+        {
+          "name": "订单号",
+          "inputNode": "orders"
+        },
+        {
+          "name": "门店键",
+          "inputNode": "orders"
+        },
+        {
+          "name": "金额",
+          "inputNode": "orders"
+        },
+        {
+          "name": "门店名称",
+          "inputNode": "stores"
+        }
+      ]
+    },
+    {
+      "key": "out",
+      "type": "Output",
+      "alias": "out",
+      "inputs": [
+        "joined"
+      ]
+    }
+  ]
+}

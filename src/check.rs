@@ -24,6 +24,13 @@ pub struct CheckReport {
     pub warnings: Vec<Diag>,
 }
 
+impl CheckReport {
+    fn from_diags(file: String, scope: &str, diags: Vec<Diag>) -> Self {
+        let (warnings, errors) = diags.into_iter().partition(Diag::is_warning);
+        Self { file, scope: scope.into(), errors, warnings }
+    }
+}
+
 /// Read and validate one file. `.tbl` wire objects are checked via `check`;
 /// spec-format documents (format:1 + nodes/archive/rawTable) via
 /// `validate_spec`; anything else is reported `skipped` (nonflow models are
@@ -33,8 +40,7 @@ pub fn check_file(path: &Path) -> Result<CheckReport, (String, i32)> {
     let text = fs::read_to_string(path).map_err(|e| (format!("{}: {}", file, e), 2))?;
     if file.ends_with(".action.ts") {
         let at = crate::project::locate(path).map(|l| l.platform_path).unwrap_or_else(|| file.clone());
-        let errors = crate::script::check_script(&at, &text);
-        return Ok(CheckReport { file, scope: "script".into(), errors, warnings: Vec::new() });
+        return Ok(CheckReport::from_diags(file, "script", crate::script::check_script(&at, &text)));
     }
     // tolerate an optional UTF-8 BOM on JSON reads
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -80,21 +86,7 @@ pub fn check_file(path: &Path) -> Result<CheckReport, (String, i32)> {
         ("skipped", Vec::new())
     };
 
-    let mut errors = Vec::new();
-    let mut warnings = Vec::new();
-    for d in diags {
-        if d.is_warning() {
-            warnings.push(d);
-        } else {
-            errors.push(d);
-        }
-    }
-    Ok(CheckReport {
-        file,
-        scope: scope.into(),
-        errors,
-        warnings,
-    })
+    Ok(CheckReport::from_diags(file, scope, diags))
 }
 
 fn err(path: String, rule: &str, source: &str, msg: impl Into<String>) -> Diag {
@@ -162,6 +154,8 @@ pub fn check(tbl: &Value) -> Vec<Diag> {
         ));
         return diags;
     };
+
+    diags.extend(crate::expr::check_wire_expressions(tbl));
 
     // Pass 1: per-node shape + collect graph.
     let mut infos: HashMap<String, NodeInfo> = HashMap::new();
@@ -2035,6 +2029,7 @@ fn check_top_level(
 pub fn check_references(tbl: &Value, at: &crate::project::Located) -> Vec<Diag> {
     use crate::project::{project_name, read_script, resolve_reference, to_disk, ScriptSource};
     let mut diags = Vec::new();
+    let mut readiness_checked = HashSet::new();
     let Some(nodes) = tbl.pointer("/dataFlow/nodes").and_then(Value::as_object) else {
         return diags;
     };
@@ -2101,6 +2096,21 @@ pub fn check_references(tbl: &Value, at: &crate::project::Located) -> Vec<Diag> 
                         continue;
                     }
                 };
+                // One dependency-state warning per referenced script in
+                // this model. Directory checks also report the script's
+                // own state under warn.script.placeholder; these are
+                // different report scopes, not repeated node diagnostics.
+                if readiness_checked.insert(name) {
+                    if let Some(readiness) = crate::script::check_readiness(&text) {
+                        let script = format!("/{}/data/script/{}.action(.ts)", project, name);
+                        diags.push(warn(
+                            format!("{}/scriptName", base),
+                            "ref.script.placeholder",
+                            &script,
+                            format!("referenced script {} is unfinished: {}", script, readiness.message),
+                        ));
+                    }
+                }
                 // the runner takes field names from the script (onProcessFields);
                 // a node that names a dbfield differently is out of sync
                 let declared = crate::script::declared_fields(&text);

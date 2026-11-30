@@ -1,0 +1,61 @@
+{
+  "format": 1,
+  "properties": {
+    "datasource": "defdw",
+    "extractDataEnabled": false
+  },
+  "nodes": [
+    {
+      "key": "orders",
+      "type": "DbTable",
+      "alias": "orders",
+      "config": {
+        "datasource": "defdw",
+        "dbSchema": "public",
+        "dbTableName": "orders"
+      },
+      "fields": [
+        {
+          "name": "订单号",
+          "dbfield": "order_id",
+          "dataType": "C",
+          "isDimension": true,
+          "length": 40
+        },
+        {
+          "name": "金额",
+          "dbfield": "amount",
+          "dataType": "N",
+          "isDimension": false,
+          "length": 18,
+          "decimal": 2
+        }
+      ]
+    },
+    {
+      "key": "filtered",
+      "type": "Select",
+      "alias": "filtered",
+      "inputs": [
+        "orders"
+      ],
+      "steps": [
+        {
+          "type": "Filter",
+          "fields": [
+            "金额"
+          ],
+          "filter": "[金额] > 0"
+        }
+      ]
+    },
+    {
+      "key": "out",
+      "type": "Output",
+      "alias": "out",
+      "inputs": [
+        "filtered"
+      ]
+    }
+  ]
+}

@@ -32,6 +32,7 @@ fn diag(rule: &str, msg: impl Into<String>) -> Diag {
 pub fn check_script(path: &str, src: &str) -> Vec<Diag> {
     let code = strip_comments(src);
     let kind = kind_of(path);
+    let readiness = check_readiness(src);
     let mut d = Vec::new();
     if let Some(line) = line_of(&code, "context.params") {
         d.push(diag(
@@ -55,7 +56,7 @@ pub fn check_script(path: &str, src: &str) -> Vec<Diag> {
     // and placeholder scripts never write rows
     if kind == ScriptKind::DataFlow
         && defines_function(&code, "onProcessData")
-        && !src.contains("占位")
+        && readiness.is_none()
         && (!code.contains("context.isPreview")
             || (!code.contains("PREVIEW_MAX_ROWS") && !src.contains("第一页")))
     {
@@ -81,8 +82,207 @@ pub fn check_script(path: &str, src: &str) -> Vec<Diag> {
              with the other scripts that compute it (e.g. 与…同步口径)",
         ));
     }
+    if let Some(readiness) = readiness {
+        d.push(readiness);
+    }
     d
 }
+
+/// Recognize an explicitly unfinished scaffold, not arbitrary TODOs or
+/// application errors. This is shared by direct script checks and models
+/// that reference a script, so checking only a `.tbl` still reports it.
+/// Absence of this warning is not a proof that a script is executable.
+pub fn check_readiness(src: &str) -> Option<Diag> {
+    for token in source_tokens(src) {
+        if let Token::Comment(comment) = token {
+            let marker = comment.strip_prefix("//").map(str::trim);
+            let state = match marker {
+                Some("tblgen: readiness=placeholder") => "placeholder",
+                Some("tblgen: readiness=transform-incomplete") => "unfinished transform",
+                _ => continue,
+            };
+            return Some(diag(
+                "warn.script.placeholder",
+                format!(
+                    "script is marked as a {} scaffold; implement and verify the processing \
+                     logic before removing its readiness marker; an offline check does not \
+                     establish runtime readiness",
+                    state
+                ),
+            ));
+        }
+    }
+
+    let tokens: Vec<_> = source_tokens(src)
+        .filter(|token| !matches!(token, Token::Comment(_) | Token::Whitespace(_)))
+        .collect();
+    let (body, ready_is_parameter) = process_body(&tokens)?;
+    let placeholder_throw = body.windows(6).any(|window| {
+        matches!(&window[..4], [Token::Code("throw"), Token::Code("new"), Token::Code("Error"), Token::Code("(")])
+            && matches!(window[5], Token::Code(")"))
+            && match &window[4] {
+                Token::Quoted(literal) => string_value(literal).is_some_and(|message| {
+                    message.starts_with("占位模型未接入：")
+                        || message.starts_with("占位模型未接入:")
+                }),
+                _ => false,
+            }
+    });
+    if placeholder_throw {
+        return Some(diag(
+            "warn.script.placeholder",
+            "onProcessData still contains the known placeholder '占位模型未接入' error; \
+             a successful offline check or field preview does not verify data processing",
+        ));
+    }
+
+    // Removing the comment marker does not enable a new transform: its
+    // explicit false constant and initial known guard still stop every
+    // real run. Match that exact combination, not any unimplemented error.
+    let guard: Vec<_> = source_tokens(TRANSFORM_GUARD)
+        .filter(|token| !matches!(token, Token::Comment(_) | Token::Whitespace(_)))
+        .collect();
+    if !ready_is_parameter
+        && top_level_transform_unready(&tokens)
+        && body.get(..guard.len()).is_some_and(|prefix| {
+            readiness_tokens(prefix) == readiness_tokens(&guard)
+        })
+    {
+        return Some(diag(
+            "warn.script.placeholder",
+            "onProcessData retains the known unfinished transform guard with \
+             TRANSFORM_READY = false; removing its comment marker does not enable processing",
+        ));
+    }
+
+    // v0.1.9's transform skeleton reads rows and increments `written`, but
+    // its writeRow is only a comment. Match the complete unchanged body:
+    // a TODO, an ordinary throw, or the absence of a direct writeRow alone
+    // is insufficient (real scripts can write through helper functions).
+    let legacy: Vec<_> = source_tokens(LEGACY_TRANSFORM_BODY)
+        .filter(|token| !matches!(token, Token::Comment(_) | Token::Whitespace(_)))
+        .collect();
+    if readiness_tokens(body) == readiness_tokens(&legacy) {
+        return Some(diag(
+            "warn.script.placeholder",
+            "onProcessData is the unfinished legacy transform scaffold: it counts input \
+             rows without writing them; implement the mapping and actual output before use",
+        ));
+    }
+    None
+}
+
+fn top_level_transform_unready(tokens: &[Token<'_>]) -> bool {
+    let mut depth = 0usize;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::Code("{") => depth += 1,
+            Token::Code("}") => depth = depth.saturating_sub(1),
+            Token::Code("const") if depth == 0 => {
+                if matches!(tokens.get(index..index + 5), Some([
+                    Token::Code("const"), Token::Code("TRANSFORM_READY"),
+                    Token::Code("="), Token::Code("false"), Token::Code(";"),
+                ])) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Find the known function declaration without treating strings/comments
+/// containing its name or braces as syntax.
+fn process_body<'a, 'b>(tokens: &'b [Token<'a>]) -> Option<(&'b [Token<'a>], bool)> {
+    let start = tokens.windows(3).position(|window| {
+        matches!(window, [Token::Code("function"), Token::Code("onProcessData"), Token::Code("(")])
+    })?;
+    let mut i = start + 3;
+    let mut depth = 1;
+    let mut ready_is_parameter = false;
+    while depth > 0 {
+        match tokens.get(i)? {
+            Token::Code("(") => depth += 1,
+            Token::Code(")") => depth -= 1,
+            Token::Code("TRANSFORM_READY") => ready_is_parameter = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    while !matches!(tokens.get(i)?, Token::Code("{")) {
+        // An overload declaration has no body to inspect.
+        if matches!(tokens.get(i)?, Token::Code(";")) {
+            return None;
+        }
+        i += 1;
+    }
+    let first = i + 1;
+    i = first;
+    depth = 1;
+    while depth > 0 {
+        match tokens.get(i)? {
+            Token::Code("{") => depth += 1,
+            Token::Code("}") => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    Some((&tokens[first..i - 1], ready_is_parameter))
+}
+
+fn readiness_tokens(tokens: &[Token<'_>]) -> Vec<String> {
+    tokens
+        .iter()
+        .map(|token| match token {
+            Token::Code(code) => format!("code:{}", code),
+            Token::Quoted(literal) => {
+                let value = string_value(literal).unwrap_or_else(|| literal.to_string());
+                if value.ends_with(" 未连线：请将上游模型连到本脚本节点") {
+                    "string:legacy-unconnected".into()
+                } else if value.ends_with(" 写出 ") {
+                    "string:legacy-written-prefix".into()
+                } else if value.starts_with("转换模板未实现：")
+                    && value.ends_with(" 请补齐映射与写出逻辑")
+                {
+                    "string:transform-unimplemented".into()
+                } else {
+                    format!("string:{}", value)
+                }
+            }
+            Token::Comment(_) | Token::Whitespace(_) => unreachable!("significant tokens only"),
+        })
+        .collect()
+}
+
+const TRANSFORM_GUARD: &str = r#"
+  if (!TRANSFORM_READY) {
+    if (context.isPreview) { return null; }
+    throw new Error("转换模板未实现：table 请补齐映射与写出逻辑");
+  }
+"#;
+
+const LEGACY_TRANSFORM_BODY: &str = r#"
+  let output = context.getOutput();
+  if (context.getInputCount() === 0) {
+    if (context.isPreview) { return null; }
+    throw new Error("table 未连线：请将上游模型连到本脚本节点");
+  }
+  let input = context.getInput(0);
+  let idx = fieldIndex(input);
+  let maxRows = context.isPreview ? PREVIEW_MAX_ROWS : -1;
+  let written = 0;
+  while (input.hasNext()) {
+    let row = input.nextRow();
+    written++;
+    if (maxRows > 0 && written >= maxRows) {
+      console.info("预览模式：已写出 " + written + " 行，停止继续写出");
+      break;
+    }
+  }
+  console.info("table 写出 " + written + " 行");
+  return null;
+"#;
 
 /// `dbfield` (upper-cased) -> `name` for every object literal in the script
 /// that declares both as string literals, e.g. a `fieldsInfo` entry
