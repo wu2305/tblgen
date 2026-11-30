@@ -140,25 +140,27 @@ pub(super) fn check_direct_inputs(
         // inputNode names the effective runtime alias. When alias is present,
         // the node map key is not an accepted alternative.
         let mut input_node_matches = 0usize;
-        if let Some(wn) = want_node {
-            for input in inputs {
-                if let Some(pred) = nodes_obj.get(input) {
-                    if field_eq(&effective_alias(input, pred), wn) {
-                        input_node_matches += 1;
+        if qualifier.is_none() {
+            if let Some(wn) = want_node {
+                for input in inputs {
+                    if let Some(pred) = nodes_obj.get(input) {
+                        if field_eq(&effective_alias(input, pred), wn) {
+                            input_node_matches += 1;
+                        }
                     }
                 }
-            }
-            if input_node_matches == 0 && !inputs.is_empty() {
-                diags.push(err(
-                    format!("{}/fields/{}/inputNode", base, i),
-                    "field.inputNode.missing",
-                    &source,
-                    format!(
-                        "{} node {:?} field {:?} uses inputNode {:?}, but no predecessor has that effective alias",
-                        node_type, node_key, name, wn
-                    ),
-                ));
-                continue;
+                if input_node_matches == 0 && !inputs.is_empty() {
+                    diags.push(err(
+                        format!("{}/fields/{}/inputNode", base, i),
+                        "field.inputNode.missing",
+                        &source,
+                        format!(
+                            "{} node {:?} field {:?} uses inputNode {:?}, but no predecessor has that effective alias",
+                            node_type, node_key, name, wn
+                        ),
+                    ));
+                    continue;
+                }
             }
         }
 
@@ -217,14 +219,31 @@ pub(super) fn check_direct_inputs(
             ));
             continue;
         }
-        if qualifier.is_none() && want_node.is_none() && match_count > 1 {
+        if node_type == "Join" && qualifier.is_none() && want_node.is_none() && match_count > 0 {
+            let (rule, detail) = if match_count > 1 {
+                (
+                    "field.inputField.ambiguous",
+                    format!(
+                        "resolves unqualified inputField {:?} in {} predecessors",
+                        raw_want, match_count
+                    ),
+                )
+            } else {
+                (
+                    "field.inputNode.missing",
+                    format!(
+                        "resolves unqualified inputField {:?} without inputNode",
+                        raw_want
+                    ),
+                )
+            };
             diags.push(err(
                 format!("{}/fields/{}/inputNode", base, i),
-                "field.inputField.ambiguous",
+                rule,
                 &source,
                 format!(
-                    "{} node {:?} field {:?} resolves unqualified inputField {:?} in {} predecessors; add inputNode or use [alias].[field]",
-                    node_type, node_key, name, raw_want, match_count
+                    "{} node {:?} field {:?} {}; add inputNode or use [alias].[field]",
+                    node_type, node_key, name, detail
                 ),
             ));
         }

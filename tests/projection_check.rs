@@ -33,9 +33,17 @@ fn join_inputfield_explicit_and_implicit_fallback_are_execution_refs() {
     // the legal explicit form and is checked as alias + field.
     nodes["j"] = join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputField":"城市"}]));
     assert!(has(&wire(nodes.clone()), "field.inputField.ambiguous"));
+    nodes["j"] = join(json!([{"name":"X","dataType":"C","isDimension":true,"inputField":"X"}]));
+    assert!(has(&wire(nodes.clone()), "field.inputNode.missing"));
+    nodes["j"] = join(json!([{"name":"X","dataType":"C","isDimension":true}]));
+    assert!(has(&wire(nodes.clone()), "field.inputNode.missing"));
     nodes["j"] = join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputField":"[a].[城市]"}]));
     assert!(!has(&wire(nodes.clone()), "field.inputField.missing"));
     assert!(!has(&wire(nodes.clone()), "field.inputField.ambiguous"));
+    nodes["j"] = join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputNode":"不存在","inputField":"[a].[城市]"}]));
+    assert!(!has(&wire(nodes.clone()), "field.inputNode.missing"));
+    nodes["j"] = join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputNode":"","inputField":"城市"}]));
+    assert!(has(&wire(nodes.clone()), "field.inputField.ambiguous"));
     nodes["j"] = join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputField":"[a].[不存在]"}]));
     assert!(has(&wire(nodes.clone()), "field.inputField.missing"));
     nodes["j"] = join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputField":"[missing].[城市]"}]));
