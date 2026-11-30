@@ -234,6 +234,23 @@ fn agg_rejects_missing_nonidentity_groupfieldsmap_entry() {
 }
 
 #[test]
+fn agg_rejects_missing_identity_groupfieldsmap_entry_when_map_is_present() {
+    // Deleting one item from an existing map is invalid even for an identity
+    // mapping; omitting the whole groupFieldsMap property remains the legal
+    // legacy default covered by the acceptance test above.
+    let bad = mutate(agg_wire("WEEK_END", "WEEK_END", true), |wk| {
+        wk["groupFieldsMap"] = json!({});
+    });
+    let ds = errors(&bad);
+    assert!(
+        ds.iter().any(|d| d.rule == "agg.groupfieldsmap.missing"
+            && d.path == "/dataFlow/nodes/wk/groupFields/0"
+            && d.message.contains("WEEK_END")),
+        "{ds:?}"
+    );
+}
+
+#[test]
 fn agg_rejects_groupfieldsmap_value_missing_upstream() {
     let bad = mutate(base_wire(), |wk| {
         wk["groupFieldsMap"]["周结束日"] = json!("NO_SUCH_FIELD");

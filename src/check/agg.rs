@@ -124,15 +124,17 @@ pub(super) fn check_agg(
         .unwrap_or_default();
     let group_set: HashSet<String> = group_fields.iter().map(|s| s.to_uppercase()).collect();
     let empty_map = serde_json::Map::new();
-    let group_map = node
-        .get("groupFieldsMap")
+    let group_map_value = node.get("groupFieldsMap");
+    let group_map_present = group_map_value.is_some();
+    let group_map = group_map_value
         .and_then(Value::as_object)
         .unwrap_or(&empty_map);
 
     // 2. groupFieldsMap is output-group-field -> upstream field. A key that
     // is not itself grouped has no runtime meaning; a present value must name
-    // an upstream field. Missing entries are legal only for the identity
-    // default (the group name itself exists upstream).
+    // an upstream field. A wholly absent map is the legacy/default form and
+    // falls back to identity mapping, but once the optional map is present
+    // every grouped field needs its entry.
     for (key, value) in group_map {
         let key_path = format!("{}/groupFieldsMap/{}", base, ptr_escape(key));
         if !group_set.contains(&key.to_uppercase()) {
@@ -173,15 +175,23 @@ pub(super) fn check_agg(
                 .find(|(k, _)| field_eq(k, group))
                 .and_then(|(_, v)| v.as_str())
                 .filter(|s| !s.is_empty());
-            if mapped.is_none() && !names.contains(&group.to_uppercase()) {
+            if mapped.is_none() && (group_map_present || !names.contains(&group.to_uppercase())) {
+                let detail = if group_map_present {
+                    format!(
+                        "Agg node {:?} group field {:?} is missing from the present groupFieldsMap",
+                        node_key, group
+                    )
+                } else {
+                    format!(
+                        "Agg node {:?} group field {:?} has no groupFieldsMap entry and no same-named upstream field on predecessor {:?}",
+                        node_key, group, inputs[0]
+                    )
+                };
                 diags.push(err(
                     format!("{}/groupFields/{}", base, gi),
                     "agg.groupfieldsmap.missing",
                     &source,
-                    format!(
-                        "Agg node {:?} group field {:?} has no groupFieldsMap entry and no same-named upstream field on predecessor {:?}",
-                        node_key, group, inputs[0]
-                    ),
+                    detail,
                 ));
             }
         }
