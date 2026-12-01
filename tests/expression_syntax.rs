@@ -24,8 +24,8 @@ fn delimiters_inside_strings_identifiers_and_comments_are_not_syntax_errors() {
         "([酒店].[营业日] >= '2026-01-01')",
         "F('it''s )', [名称含]]括号], \"(text\")",
         r#"F('it\'s ]', "quoted \" )")"#,
-        "[营业日] /* ignored ) ' [ /* nested */ */ != NULL",
-        "([营业日] -- ignored ) ' [\n != NULL)",
+        "[营业日] /* ignored ) ' [ */ != NULL",
+        "([营业日] // ignored ) ' [\n != NULL)",
         "UnknownPlatformFunction([营业日])",
     ] {
         assert_eq!(syntax_issue(expression), None, "{expression}");
@@ -61,8 +61,7 @@ fn malformed_typed_filter_is_an_error_at_the_spec_expression() {
 fn expression_comments_are_ignored_by_syntax_and_reference_checks() {
     for expression in [
         "[营业日] /* [ghost] ' ) */ != NULL",
-        "[营业日] != NULL -- [ghost] ' )",
-        "[营业日] /* nested /* [ghost] */ comment */ != NULL",
+        "[营业日] != NULL // [ghost] ' )",
     ] {
         let spec = filter_spec(expression);
         let diagnostics = validate_spec(&spec);
@@ -98,4 +97,34 @@ fn raw_sql_and_unknown_raw_nodes_are_not_parsed_as_platform_expressions() {
         "vendor":{"type":"VendorExpression", "fields":[{"exp":"'opaque"}]}
     }}});
     assert!(!check(&wire).iter().any(|d| d.rule.contains("exp.syntax")));
+}
+
+#[test]
+fn java_expression_lexer_does_not_support_sql_comments_nested_comments_or_doubled_quotes() {
+    assert_eq!(syntax_issue("1 // comment"), None);
+    assert_eq!(syntax_issue("/* outer /* inner */ [field]"), None);
+    // `--` is not a comment introducer in ExpLexer. It is tokenized as minus/
+    // negative operators, so delimiters after it remain significant.
+    assert!(syntax_issue("1 -- comment (").is_some());
+    // The first `*/` closes a block comment; Java does not nest comments.
+    assert!(syntax_issue("/* outer /* inner */ (").is_some());
+    // A backslash-escaped quote does not close the string.
+    assert_eq!(syntax_issue(r#"'it\'s'"#), None);
+    // Map delimiters participate in balancing just like parentheses.
+    assert!(syntax_issue("{1:2").is_some());
+    assert!(syntax_issue("1 + }").is_some());
+}
+
+#[test]
+fn node_filter_clause_expressions_are_lexed_but_right_values_stay_constants() {
+    let mut spec = filter_spec("[营业日] != NULL");
+    spec["nodes"][1]["config"] = json!({"filter":{"matchAll":true,"enabled":true,"clauses":[
+        {"leftExp":"([营业日]","operator":"==","rightValue":"2026-01-01"},
+        {"leftExp":"[营业日]","operator":"==","rightValue":"'unterminated"}
+    ]}});
+    let diagnostics = validate_spec(&spec);
+    assert!(diagnostics.iter().any(|d| d.rule == "err.exp.syntax"
+        && d.path == "/nodes/1/config/filter/clauses/0/leftExp"), "{diagnostics:?}");
+    assert!(!diagnostics.iter().any(|d| d.path == "/nodes/1/config/filter/clauses/1/rightValue"),
+        "{diagnostics:?}");
 }

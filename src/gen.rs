@@ -171,6 +171,7 @@ fn compile_generated(
             "warn.properties.runMode.unset"
                 | "warn.properties.runMode.noTable"
                 | "warn.extract.dbfield"
+                | "warn.field.dataType.unknown"
         ) {
             continue;
         }
@@ -942,6 +943,34 @@ fn validate_field_scalars(f: &Value, path: &str, diags: &mut Vec<Diag>) {
                 ));
             }
         }
+    }
+    if let Some(dt) = f.get("dataType").and_then(Value::as_str) {
+        validate_data_type_domain(dt, &format!("{}/dataType", path), diags);
+    }
+}
+
+fn validate_data_type_domain(value: &str, path: &str, diags: &mut Vec<Diag>) {
+    const MODEL_TYPES: [char; 10] = ['C', 'N', 'I', 'D', 'T', 'P', 'M', 'X', 'J', 'U'];
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else { return };
+    if chars.next().is_some() {
+        diags.push(Diag::spec(
+            path,
+            "field.dataType.domain",
+            format!(
+                "field.dataType {:?} is not a single platform type code; the loader silently uses only '{}'",
+                value, first
+            ),
+        ));
+    } else if !MODEL_TYPES.contains(&first) {
+        diags.push(Diag::spec(
+            path,
+            "warn.field.dataType.unknown",
+            format!(
+                "field.dataType '{}' is outside the platform model type domain {:?}; the server preserves it but type behavior is undefined",
+                first, MODEL_TYPES
+            ),
+        ));
     }
 }
 

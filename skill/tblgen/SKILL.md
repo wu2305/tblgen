@@ -90,6 +90,13 @@ python3 "$RUN" new dsl --table dwd_demo --schema dwd --extract true \
 - `--fields alias.字段[=dbfield]` 明确来源；裸同名字段报歧义。`name=dbfield` 只覆盖输出物理列，不改上游。DSL 根据输入声明识别逻辑名中的 `=`，如 `daily.业务日期(营业日=上报日前一天)=DATA_DATE`；完整字段名与物理列覆盖都成立时会报歧义，改用不冲突的别名或完整 spec。Join 同样只接受能唯一定位两侧字段的条件。
 - `--join-type` 默认为 `LeftJoin`，对本命令所有关联生效。不同边使用不同 Join 类型、同时输出两个来源的同名列并重命名时，写完整 spec。
 - `new` 是起点；后续过滤、改名、计算、宽转长在保存的 spec 中补齐。复杂 Join 也可直接写 spec。
+- `new dsl --fields` 的 `:TYPE:` 只继承/声明字段元数据，不能表达“把上游字符列运行时转换为数值”。需要转换时先 `--spec-out` 保存规格，再在 Select 增加 Refactor 步骤并显式给出节点 `fields` 的目标 `dataType/length/decimal`：
+
+```json
+{"type":"Refactor","fields":["间夜数"],"refactor":{"dataType":"N"}}
+```
+
+仅写节点 `fields[].dataType="N"` 不会生成 SQL cast；`Refactor` 不搭配显式字段时生成器无法推导长度和小数位，会报 `field.required`。也可以用 `AddField` 的 `tonum([间夜数])` 明确生成计算列。最终 Output 的类型转换与中间 Select 不是同一层语义，不要互相替代。
 
 ### Ods 贴源
 
