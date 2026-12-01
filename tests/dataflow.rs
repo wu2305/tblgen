@@ -2381,3 +2381,31 @@ fn select_operand_checks_share_the_text2id_source_exception() {
         }
     }
 }
+
+#[test]
+fn hidden_duplicate_is_warning_unless_java_query_compilation_can_collide() {
+    let src = json!({"id":"s","type":"ModelTable","alias":"s","moduleTablePath":"x.tbl","fields":[
+        {"name":"A","dataType":"C","isDimension":true},{"name":"B","dataType":"C","isDimension":true}]});
+    let mut nodes = json!({"s":src});
+    nodes["sel"] = json!({"id":"sel","type":"Select","alias":"sel","inputNodes":["s"],"fields":[
+        {"name":"X","dataType":"C","isDimension":true,"inputField":"A"},
+        {"name":"X","dataType":"C","isDimension":true,"hidden":true,"inputField":"A"}]});
+    let diags = check(&json!({"properties":{"modelDataType":"DataFlow"},"dataFlow":{"nodes":nodes}}));
+    assert!(diags.iter().any(|d| d.rule == "warn.field.duplicate.hidden"), "{diags:?}");
+    assert!(!diags.iter().any(|d| d.rule == "field.duplicate"), "{diags:?}");
+
+    let mut nodes = json!({"s":src});
+    nodes["sel"] = json!({"id":"sel","type":"Select","alias":"sel","inputNodes":["s"],"fields":[
+        {"name":"X","dataType":"C","isDimension":true,"inputField":"A"},
+        {"name":"X","dataType":"C","isDimension":true,"hidden":true,"inputField":"B"}]});
+    let diags = check(&json!({"properties":{"modelDataType":"DataFlow"},"dataFlow":{"nodes":nodes}}));
+    assert!(diags.iter().any(|d| d.rule == "field.duplicate"), "{diags:?}");
+
+    let mut nodes = json!({"s":src});
+    nodes["u"] = json!({"id":"u","type":"Union","alias":"u","inputNodes":["s"],"fields":[
+        {"name":"X","dataType":"C","isDimension":true,"inputField":"A"},
+        {"name":"X","dataType":"C","isDimension":true,"hidden":true,"inputField":"B"}]});
+    let diags = check(&json!({"properties":{"modelDataType":"DataFlow"},"dataFlow":{"nodes":nodes}}));
+    assert!(diags.iter().any(|d| d.rule == "warn.field.duplicate.hidden"), "{diags:?}");
+    assert!(!diags.iter().any(|d| d.rule == "field.duplicate"), "{diags:?}");
+}

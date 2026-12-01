@@ -659,9 +659,9 @@ fn check_primary_output_duplicates(diags: &mut Vec<Diag>, node: &Value, base: &s
     let Some(fields) = node.get("fields").and_then(Value::as_array) else {
         return;
     };
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut seen: HashMap<String, (usize, bool)> = HashMap::new();
     for (i, f) in fields.iter().enumerate() {
-        if f.get("hidden").and_then(Value::as_bool) == Some(true) || skipped_field(f) {
+        if skipped_field(f) {
             continue;
         }
         let Some(name) = f
@@ -671,20 +671,56 @@ fn check_primary_output_duplicates(diags: &mut Vec<Diag>, node: &Value, base: &s
         else {
             continue;
         };
+        let hidden = f.get("hidden").and_then(Value::as_bool) == Some(true);
         let key = name.to_uppercase();
-        if let Some(first) = seen.insert(key, i) {
-            diags.push(err(
-                format!("{}/fields/{}/name", base, i),
-                "field.duplicate",
-                &format!(
-                    "com.succez.bi/src/main/java/com/succez/dw/utils/impl/query/meta/QueryImpl.java:428 QueryImpl#addField; {}:1706 DwDataFlowQueryHelper#convertInputField",
-                    cite::QUERY_HELPER
-                ),
-                format!(
-                    "{} node has duplicate visible output field {:?} (first at fields/{})",
-                    ty, name, first
-                ),
-            ));
+        if let Some((first, first_hidden)) = seen.insert(key, (i, hidden)) {
+            let first_f = &fields[first];
+            let binding = |x: &Value| {
+                let input = x.get("inputField").and_then(Value::as_str).unwrap_or("").to_uppercase();
+                let input_node = x.get("inputNode").and_then(Value::as_str).unwrap_or("").to_uppercase();
+                (input_node, input)
+            };
+            let calculated = |x: &Value| x.get("exp").and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty());
+            let both_visible = !hidden && !first_hidden;
+            // Hidden fields are still metadata and, outside Union, normally
+            // participate in convertInputField/addCalculatedFields before the
+            // executor removes non-group hidden output. They are therefore not
+            // universally ignorable. A hard collision is provable when a
+            // calculated field is added under an existing name, or when two
+            // entries bind distinct upstream query fields and are both renamed
+            // to the same output key. Same-binding hidden mirrors may collapse
+            // harmlessly, so those remain metadata warnings.
+            let runtime_collision = ty != "Union"
+                && (calculated(f)
+                    || calculated(first_f)
+                    || (!binding(f).1.is_empty()
+                        && !binding(first_f).1.is_empty()
+                        && binding(f) != binding(first_f)));
+            let source = format!(
+                "com.succez.bi/src/main/java/com/succez/dw/utils/impl/query/meta/QueryImpl.java:428 QueryImpl#addField; {}:1649 syncFields,1706 convertInputField; Union contributor skips hidden fields",
+                cite::QUERY_HELPER
+            );
+            if both_visible || runtime_collision {
+                diags.push(err(
+                    format!("{}/fields/{}/name", base, i),
+                    "field.duplicate",
+                    &source,
+                    format!(
+                        "{} node has duplicate output field {:?} (first at fields/{})",
+                        ty, name, first
+                    ),
+                ));
+            } else {
+                diags.push(warn(
+                    format!("{}/fields/{}/name", base, i),
+                    "field.duplicate.hidden",
+                    &source,
+                    format!(
+                        "{} node has duplicate field {:?} involving hidden metadata (first at fields/{}); hidden entries may be ignored at runtime but name-keyed metadata synchronization can collapse or misbind them",
+                        ty, name, first
+                    ),
+                ));
+            }
         }
     }
 }
