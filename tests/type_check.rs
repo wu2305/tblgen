@@ -33,7 +33,12 @@ fn datatype_domain_rejects_long_names_and_warns_unknown_single_codes() {
 
     let unknown = select_type_spec("Z", json!([]));
     let (_, diags) = generate_with_diagnostics(&unknown);
-    assert!(diags.iter().any(|d| d.rule == "warn.field.dataType.unknown"), "{:?}", rules(&diags));
+    assert_eq!(
+        diags.iter().filter(|d| d.rule == "warn.field.dataType.unknown").count(),
+        1,
+        "{:?}",
+        rules(&diags)
+    );
     assert!(!diags.iter().any(|d| d.rule == "field.dataType.domain"), "{:?}", rules(&diags));
 }
 

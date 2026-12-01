@@ -171,6 +171,7 @@ fn compile_generated(
             "warn.properties.runMode.unset"
                 | "warn.properties.runMode.noTable"
                 | "warn.extract.dbfield"
+                | "warn.field.dataType.unknown"
         ) {
             continue;
         }
