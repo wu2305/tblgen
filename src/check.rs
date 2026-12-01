@@ -320,6 +320,7 @@ pub fn check(tbl: &Value) -> Vec<Diag> {
         })
         .unwrap_or_default();
     check_select_steps(&mut diags, nodes_obj, &infos, &order, &param_names_w);
+    check_select_type_overrides(&mut diags, nodes_obj, &infos, &order);
 
     // light top-level checks
     check_top_level(&mut diags, tbl, nodes_obj, &infos);
@@ -371,11 +372,8 @@ fn check_fields(diags: &mut Vec<Diag>, node: &Value, base: &str, key: &str, filt
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
         if !skipped {
-            let dt_ok = f
-                .get("dataType")
-                .and_then(Value::as_str)
-                .map(|s| !s.is_empty())
-                .unwrap_or(false);
+            let data_type = f.get("dataType").and_then(Value::as_str);
+            let dt_ok = data_type.map(|s| !s.is_empty()).unwrap_or(false);
             if !dt_ok {
                 diags.push(err(
                     format!("{base}/{key}/{i}/dataType"),
@@ -383,11 +381,267 @@ fn check_fields(diags: &mut Vec<Diag>, node: &Value, base: &str, key: &str, filt
                     &src(cite::NODE_IMPL, "696", "DataFlowNodeImpl#loadField"),
                     "field.dataType must be a non-empty string (type charAt(0))",
                 ));
+            } else if let Some(dt) = data_type {
+                check_data_type_domain(diags, dt, &format!("{base}/{key}/{i}/dataType"), false);
             }
         }
     }
 }
 
+
+
+fn check_data_type_domain(diags: &mut Vec<Diag>, value: &str, path: &str, spec: bool) {
+    const MODEL_TYPES: [char; 8] = ['C', 'N', 'I', 'D', 'T', 'P', 'M', 'X'];
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else { return };
+    if chars.next().is_some() {
+        let diag = err(
+            path.to_string(),
+            "field.dataType.domain",
+            "com.succez.bi/src/main/java/com/succez/commons/jdbc/ColumnTypes.java:60 ColumnTypes.TYPES",
+            format!(
+                "field.dataType {:?} is not a single platform type code; the loader silently uses only '{}'",
+                value, first
+            ),
+        );
+        if spec {
+            diags.push(Diag::spec(diag.path, diag.rule, diag.message));
+        } else {
+            diags.push(diag);
+        }
+    } else if !MODEL_TYPES.contains(&first) {
+        let diag = warn(
+            path.to_string(),
+            "field.dataType.unknown",
+            "com.succez.bi/src/main/java/com/succez/commons/jdbc/ColumnTypes.java:60 ColumnTypes.TYPES",
+            format!(
+                "field.dataType '{}' is outside the platform model type domain {:?}; the server preserves it but type behavior is undefined",
+                first, MODEL_TYPES
+            ),
+        );
+        if spec {
+            diags.push(Diag::spec(diag.path, diag.rule, diag.message));
+        } else {
+            diags.push(diag);
+        }
+    }
+}
+
+fn bracket_identifier(input: &str, mut pos: usize) -> Option<(String, usize)> {
+    if input.as_bytes().get(pos) != Some(&b'[') {
+        return None;
+    }
+    pos += 1;
+    let mut out = String::new();
+    while pos < input.len() {
+        if input.as_bytes()[pos] == b']' {
+            if input.as_bytes().get(pos + 1) == Some(&b']') {
+                out.push(']');
+                pos += 2;
+            } else {
+                return Some((out, pos + 1));
+            }
+        } else {
+            let ch = input[pos..].chars().next()?;
+            out.push(ch);
+            pos += ch.len_utf8();
+        }
+    }
+    None
+}
+
+fn simple_field_exp(exp: &str) -> Option<String> {
+    let start = exp.len() - exp.trim_start().len();
+    let (name, end) = bracket_identifier(exp, start)?;
+    if exp[end..].trim().is_empty() {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+fn tonum_field_exp(exp: &str) -> Option<String> {
+    let trimmed = exp.trim_start();
+    if !trimmed
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("tonum"))
+    {
+        return None;
+    }
+    let mut pos = exp.len() - trimmed.len() + 5;
+    while exp.as_bytes().get(pos).is_some_and(u8::is_ascii_whitespace) {
+        pos += 1;
+    }
+    if exp.as_bytes().get(pos) != Some(&b'(') {
+        return None;
+    }
+    pos += 1;
+    while exp.as_bytes().get(pos).is_some_and(u8::is_ascii_whitespace) {
+        pos += 1;
+    }
+    let (name, end) = bracket_identifier(exp, pos)?;
+    pos = end;
+    while exp.as_bytes().get(pos).is_some_and(u8::is_ascii_whitespace) {
+        pos += 1;
+    }
+    if exp.as_bytes().get(pos) != Some(&b')') || !exp[pos + 1..].trim().is_empty() {
+        return None;
+    }
+    Some(name)
+}
+
+/// Select field metadata by itself does not emit a runtime conversion. A
+/// direct field whose declared type differs from its upstream type is only a
+/// real conversion when a Refactor step carries the target type; calculated
+/// expressions are left to expression analysis. Warn rather than reject: the
+/// server runs and returns the unconverted value, but downstream consumers
+/// can fail when they trust the declared type.
+fn check_select_type_overrides(
+    diags: &mut Vec<Diag>,
+    nodes_obj: &serde_json::Map<String, Value>,
+    infos: &HashMap<String, NodeInfo>,
+    order: &[String],
+) {
+    for key in order {
+        let info = &infos[key];
+        if info.ty != "Select" || info.inputs.len() != 1 {
+            continue;
+        }
+        let node = &nodes_obj[key];
+        let Some(pred) = nodes_obj.get(&info.inputs[0]) else {
+            continue;
+        };
+        let mut pred_types: HashMap<String, char> = HashMap::new();
+        for f in pred.get("fields").and_then(Value::as_array).into_iter().flatten() {
+            let Some(name) = f.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(dt) = f
+                .get("dataType")
+                .and_then(Value::as_str)
+                .and_then(|s| s.chars().next())
+            else {
+                continue;
+            };
+            pred_types.entry(name.to_uppercase()).or_insert(dt);
+        }
+        if pred_types.is_empty() {
+            continue;
+        }
+
+        let mut refactored: HashMap<String, char> = HashMap::new();
+        for step in node.get("steps").and_then(Value::as_array).into_iter().flatten() {
+            if step.get("type").and_then(Value::as_str) != Some("Refactor") {
+                continue;
+            }
+            let Some(dt) = step
+                .pointer("/refactor/dataType")
+                .and_then(Value::as_str)
+                .and_then(|s| s.chars().next())
+            else {
+                continue;
+            };
+            for field in step
+                .get("fields")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                let target = step
+                    .pointer("/refactor/rename")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(field);
+                refactored.insert(target.to_uppercase(), dt);
+            }
+        }
+
+        let base = format!("/dataFlow/nodes/{}", ptr_escape(key));
+        for (i, f) in node
+            .get("fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            if f.get("hidden").and_then(Value::as_bool) == Some(true) || skipped_field(f) {
+                continue;
+            }
+            let Some(name) = f.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let mut input = name.to_string();
+            if !pred_types.contains_key(&input.to_uppercase()) {
+                if let Some(explicit) = f
+                    .get("inputField")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    input = explicit.to_string();
+                }
+            }
+            if let Some(exp) = f
+                .get("exp")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                if let Some(reference) = simple_field_exp(exp) {
+                    input = reference;
+                    // A bare identity is not a conversion and is checked below.
+                } else {
+                    let target_is_numeric = f
+                        .get("dataType")
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.chars().next())
+                        == Some('N');
+                    // A literal tonum identity is the one expression shape the
+                    // platform expression translator is known to compile to a
+                    // numeric conversion here. Other expressions stay unknown.
+                    if target_is_numeric && tonum_field_exp(exp).is_some() {
+                        continue;
+                    }
+                    continue;
+                }
+            }
+            let Some(&source_type) = pred_types.get(&input.to_uppercase()) else {
+                continue;
+            };
+            let Some(target_type) = f
+                .get("dataType")
+                .and_then(Value::as_str)
+                .and_then(|s| s.chars().next())
+            else {
+                continue;
+            };
+            if target_type == source_type {
+                continue;
+            }
+            // The demonstrated failure is a text value declared numeric and
+            // then aggregated. Numeric-to-text metadata reclassification is a
+            // common intentional model shape in existing corpora, so this
+            // warning stays limited to unproven text-to-number conversions.
+            if !matches!(target_type, 'N' | 'I') || matches!(source_type, 'N' | 'I' | 'O') {
+                continue;
+            }
+            if refactored
+                .get(&name.to_uppercase())
+                .is_some_and(|converted| *converted == target_type)
+            {
+                continue;
+            }
+            diags.push(warn(
+                format!("{}/fields/{}/dataType", base, i),
+                "field.type.unconverted",
+                "com.succez.bi/src/main/java/com/succez/dw/services/impl/dataflow/nodeImpls/DwDataFlowNodeContributor_select.java:236 Refactor dataType conversion",
+                format!(
+                    "Select field {:?} declares numeric type '{}' from upstream type '{}' but no Refactor step proves a runtime conversion; downstream aggregation can still receive the unconverted text value",
+                    name, target_type, source_type
+                ),
+            ));
+        }
+    }
+}
 
 /// Query-producing processing nodes project through name-keyed `Query` fields.
 /// Duplicate visible names either collide when re-added (`QueryImpl#addField`)
