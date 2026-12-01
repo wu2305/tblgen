@@ -518,18 +518,18 @@ fn select_explicit_fields_multiset_semantics() {
     );
     assert!(generate(&bad).is_err());
 
-    // ß and SS collide only after Unicode uppercasing; both occurrences must
-    // be counted, and the declared reverse order still wins.
-    let uni = mk(&["Straße", "STRASSE", "ID"], &["id", "strasse", "STRASSE"]);
+    // Unicode folding still resolves a mixed-case declaration to its source
+    // field, and the declared reverse order still wins when names are unique.
+    let uni = mk(&["Straße", "ID"], &["id", "strasse"]);
     assert!(spec_errors(&uni).is_empty(), "{:?}", spec_errors(&uni));
-    let tbl = generate(&uni).expect("generate unicode multiset");
+    let tbl = generate(&uni).expect("generate unicode folding");
     let got: Vec<&str> = node(&tbl, "sel")["fields"]
         .as_array()
         .unwrap()
         .iter()
         .map(|f| f["name"].as_str().unwrap())
         .collect();
-    assert_eq!(got, vec!["id", "strasse", "STRASSE"]);
+    assert_eq!(got, vec!["id", "strasse"]);
     assert!(wire_errors(&tbl).is_empty(), "{:?}", wire_errors(&tbl));
 }
 

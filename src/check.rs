@@ -260,6 +260,7 @@ pub fn check(tbl: &Value) -> Vec<Diag> {
 
         check_fields(&mut diags, node, &base, "fields", true);
         check_fields(&mut diags, node, &base, "originalFields", false);
+        check_primary_output_duplicates(&mut diags, node, &base, &ty);
         check_node_condition_keys(&mut diags, node, &base);
 
         let field_names = node.get("fields").and_then(Value::as_array).map(|arr| {
@@ -383,6 +384,53 @@ fn check_fields(diags: &mut Vec<Diag>, node: &Value, base: &str, key: &str, filt
                     "field.dataType must be a non-empty string (type charAt(0))",
                 ));
             }
+        }
+    }
+}
+
+
+/// Query-producing processing nodes project through name-keyed `Query` fields.
+/// Duplicate visible names either collide when re-added (`QueryImpl#addField`)
+/// or are collapsed/misbound by the contributor's name-keyed conversion and
+/// synchronization maps. This check intentionally reads only the primary
+/// `fields` array: dimensions/measures mirrors may overlap it normally.
+fn check_primary_output_duplicates(diags: &mut Vec<Diag>, node: &Value, base: &str, ty: &str) {
+    const QUERY_PROJECTION_TYPES: [&str; 9] = [
+        "Select", "Join", "Union", "Agg", "Distinct", "RowToCol", "ColToRow", "Snapshot",
+        "SubProcess",
+    ];
+    if !QUERY_PROJECTION_TYPES.contains(&ty) {
+        return;
+    }
+    let Some(fields) = node.get("fields").and_then(Value::as_array) else {
+        return;
+    };
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (i, f) in fields.iter().enumerate() {
+        if f.get("hidden").and_then(Value::as_bool) == Some(true) || skipped_field(f) {
+            continue;
+        }
+        let Some(name) = f
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let key = name.to_uppercase();
+        if let Some(first) = seen.insert(key, i) {
+            diags.push(err(
+                format!("{}/fields/{}/name", base, i),
+                "field.duplicate",
+                &format!(
+                    "com.succez.bi/src/main/java/com/succez/dw/utils/impl/query/meta/QueryImpl.java:428 QueryImpl#addField; {}:1706 DwDataFlowQueryHelper#convertInputField",
+                    cite::QUERY_HELPER
+                ),
+                format!(
+                    "{} node has duplicate visible output field {:?} (first at fields/{})",
+                    ty, name, first
+                ),
+            ));
         }
     }
 }

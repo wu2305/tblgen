@@ -236,3 +236,84 @@ fn agg_mirror_aggtype_conflict_is_warning_because_fields_wins() {
         "{ds:?}"
     );
 }
+
+#[test]
+fn agg_and_select_reject_duplicate_visible_primary_output_fields() {
+    let channel_direct = json!({"name":"客源渠道","dbfield":"KYQD","inputField":"客源渠道","dataType":"C","isDimension":false});
+    let channel_sum = json!({"name":"客源渠道","dbfield":"KYQD","inputField":"客源渠道","aggType":"SUM","dataType":"C","isDimension":false});
+    let wire = json!({"properties":{"modelDataType":"DataFlow"},"dataFlow":{"nodes":{
+        "src":{"id":"src","type":"FileInput","alias":"src","fileName":"x",
+          "fields":[
+            {"name":"营业日","dataType":"D","isDimension":true},
+            {"name":"客源渠道","dataType":"C","isDimension":false},
+            {"name":"间夜数","dataType":"N","isDimension":false}
+          ]},
+        "mtd_total":{"id":"mtd_total","type":"Agg","alias":"mtd_total","inputNodes":["src"],
+          "groupFields":["营业日","客源渠道"],
+          "fields":[
+            {"name":"营业日","dbfield":"DATA_DATE","inputField":"营业日","dataType":"D","isDimension":true},
+            channel_direct.clone(),
+            channel_sum.clone(),
+            {"name":"间夜数月累计","dbfield":"JYS_MTD","inputField":"间夜数","aggType":"SUM","dataType":"N","isDimension":false}
+          ]},
+        "mtd_total_out":{"id":"mtd_total_out","type":"Select","alias":"mtd_total_out","inputNodes":["mtd_total"],
+          "fields":[
+            {"name":"营业日","dbfield":"DATA_DATE","inputField":"营业日","dataType":"D","isDimension":true},
+            channel_direct.clone(),
+            channel_direct.clone(),
+            {"name":"间夜数月累计","dbfield":"JYS_MTD","inputField":"间夜数月累计","dataType":"N","isDimension":false}
+          ]}
+    }}});
+    let ds = errors(&wire);
+    let paths: Vec<_> = ds
+        .iter()
+        .filter(|d| d.rule == "field.duplicate")
+        .map(|d| d.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/dataFlow/nodes/mtd_total/fields/2/name",
+            "/dataFlow/nodes/mtd_total_out/fields/2/name"
+        ],
+        "{ds:?}"
+    );
+}
+
+#[test]
+fn aggtype_regression_keeps_legal_defaults_grouped_sum_mirror_overlap_and_text_max() {
+    // Omitted aggType on a numeric measure is legal; mirror overlap with the
+    // primary fields array is not an output duplicate.
+    let omitted = mutate(base_wire(), |wk| {
+        for f in wk["fields"].as_array_mut().unwrap() {
+            if f["name"] == "交易数" {
+                f.as_object_mut().unwrap().remove("aggType");
+            }
+        }
+    });
+    assert!(errors(&omitted).is_empty(), "{:?}", errors(&omitted));
+
+    // A grouped field carrying aggType alone is legal in the tested server
+    // path: grouping wins and this must not be confused with duplicate output.
+    let grouped_sum = mutate(base_wire(), |wk| {
+        wk["fields"][0]["aggType"] = json!("SUM");
+    });
+    assert!(
+        !errors(&grouped_sum)
+            .iter()
+            .any(|d| d.rule == "field.duplicate" || d.rule == "agg.groupby.missing"),
+        "{:?}",
+        errors(&grouped_sum)
+    );
+
+    // A single visible text column with explicit MAX remains legal.
+    let text_max = mutate(base_wire(), |wk| {
+        for f in wk["fields"].as_array_mut().unwrap() {
+            if f["name"] == "辅助字段" {
+                f.as_object_mut().unwrap().remove("hidden");
+                f["aggType"] = json!("MAX");
+            }
+        }
+    });
+    assert!(errors(&text_max).is_empty(), "{:?}", errors(&text_max));
+}
