@@ -72,6 +72,29 @@ fn parse_qualified(input: &str) -> Option<(String, String)> {
     }
 }
 
+
+fn qualified_has_dot_whitespace(input: &str) -> bool {
+    let Some((_, mut pos)) = bracket_token(input, 0) else {
+        return false;
+    };
+    let before_dot = pos;
+    while input.as_bytes().get(pos).is_some_and(u8::is_ascii_whitespace) {
+        pos += 1;
+    }
+    if pos != before_dot {
+        return true;
+    }
+    if input.as_bytes().get(pos) != Some(&b'.') {
+        return false;
+    }
+    pos += 1;
+    let after_dot = pos;
+    while input.as_bytes().get(pos).is_some_and(u8::is_ascii_whitespace) {
+        pos += 1;
+    }
+    pos != after_dot
+}
+
 fn effective_alias(key: &str, node: &Value) -> String {
     nonempty(node, "alias")
         .map(str::to_string)
@@ -136,6 +159,28 @@ pub(super) fn check_direct_inputs(
             .map(|(a, f)| (Some(a.as_str()), f.as_str()))
             .unwrap_or((None, raw_want));
         let want_node = nonempty(f, "inputNode");
+
+        // Query field keys are exact uppercase strings. A qualified reference
+        // with whitespace around the dot is normalized by the Join loader only
+        // when inputNode is blank; with any nonblank inputNode the loader keeps
+        // the original text, so it cannot match the canonical generated
+        // `[alias].[field]` query-field key.
+        if node_type == "Join"
+            && qualifier.is_some()
+            && want_node.is_some()
+            && qualified_has_dot_whitespace(raw_want)
+        {
+            diags.push(err(
+                format!("{}/fields/{}/inputField", base, i),
+                "field.inputField.missing",
+                &source,
+                format!(
+                    "Join node {:?} field {:?} uses qualified inputField {:?} with whitespace around the dot; a nonblank inputNode prevents the Join loader from normalizing it to the canonical query-field key",
+                    node_key, name, raw_want
+                ),
+            ));
+            continue;
+        }
 
         // inputNode names the effective runtime alias. When alias is present,
         // the node map key is not an accepted alternative.

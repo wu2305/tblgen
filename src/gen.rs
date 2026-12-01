@@ -950,7 +950,7 @@ fn validate_field_scalars(f: &Value, path: &str, diags: &mut Vec<Diag>) {
 }
 
 fn validate_data_type_domain(value: &str, path: &str, diags: &mut Vec<Diag>) {
-    const MODEL_TYPES: [char; 8] = ['C', 'N', 'I', 'D', 'T', 'P', 'M', 'X'];
+    const MODEL_TYPES: [char; 10] = ['C', 'N', 'I', 'D', 'T', 'P', 'M', 'X', 'J', 'U'];
     let mut chars = value.chars();
     let Some(first) = chars.next() else { return };
     if chars.next().is_some() {

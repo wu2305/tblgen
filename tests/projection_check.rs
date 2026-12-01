@@ -132,3 +132,24 @@ fn coltorow_generated_header_identity_is_legal_but_not_an_upstream_candidate() {
     ]);
     assert!(has(&wire(base(ordinary_uses_header)), "field.inputField.missing"));
 }
+
+#[test]
+fn join_qualified_reference_with_dot_whitespace_is_not_normalized_when_inputnode_exists() {
+    let nodes = json!({
+        "dim":src("dim",&["城市"]),
+        "j":{
+            "id":"j","type":"Join","alias":"j","inputNodes":["dim"],
+            "fields":[{"name":"城市","dataType":"C","isDimension":true,"inputNode":"dim","inputField":"[dim] . [城市]"}]
+        }
+    });
+    assert!(has(&wire(nodes), "field.inputField.missing"));
+
+    let nodes = json!({
+        "dim":src("dim",&["城市"]),
+        "j":{
+            "id":"j","type":"Join","alias":"j","inputNodes":["dim"],
+            "fields":[{"name":"城市","dataType":"C","isDimension":true,"inputField":"[dim] . [城市]"}]
+        }
+    });
+    assert!(!has(&wire(nodes), "field.inputField.missing"));
+}

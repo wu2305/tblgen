@@ -108,3 +108,16 @@ fn identity_expression_declared_numeric_still_warns_as_unconverted() {
         "{wire_diags:?}"
     );
 }
+
+#[test]
+fn json_and_other_are_platform_field_types() {
+    for data_type in ["J", "U"] {
+        let spec = select_type_spec(data_type, json!([]));
+        let (_, diags) = generate_with_diagnostics(&spec);
+        assert!(
+            !diags.iter().any(|d| d.rule == "warn.field.dataType.unknown"),
+            "{data_type}: {:?}",
+            rules(&diags)
+        );
+    }
+}
