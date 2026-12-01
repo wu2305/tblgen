@@ -177,8 +177,8 @@ fn inspect_node(node: &Value, path: &str, spec: bool, diags: &mut Vec<Diag>) {
         if let Some(clauses) = filter.get("clauses").and_then(Value::as_array) {
             for (clause_index, clause) in clauses.iter().enumerate() {
                 // ClauseFilterImpl#getFilterExp concatenates these members as
-                // expression text. rightValue is a constant unless it uses a
-                // macro/`=` prefix, so it is intentionally not lexed here.
+                // expression text. rightValue stays a constant unless it uses
+                // the platform's leading-`=` expression marker.
                 for key in ["leftExp", "rightExp", "exp"] {
                     inspect(
                         clause.get(key),
@@ -186,6 +186,19 @@ fn inspect_node(node: &Value, path: &str, spec: bool, diags: &mut Vec<Diag>) {
                         spec,
                         diags,
                     );
+                }
+                // QueryUtils.parserValueExp treats a leading `=` as an
+                // expression marker. Plain rightValue text remains a quoted
+                // constant and must not be lexed.
+                if let Some(right_value) = clause.get("rightValue").and_then(Value::as_str) {
+                    if let Some(exp) = right_value.strip_prefix('=').filter(|v| !v.is_empty()) {
+                        inspect(
+                            Some(&Value::String(exp.to_string())),
+                            format!("{filter_prefix}/clauses/{clause_index}/rightValue"),
+                            spec,
+                            diags,
+                        );
+                    }
                 }
             }
         }

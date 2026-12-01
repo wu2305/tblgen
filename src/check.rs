@@ -398,7 +398,7 @@ fn check_data_type_domain(diags: &mut Vec<Diag>, value: &str, path: &str, spec: 
         let diag = err(
             path.to_string(),
             "field.dataType.domain",
-            "com.succez.bi/src/main/java/com/succez/commons/jdbc/ColumnTypes.java:60 ColumnTypes.TYPES",
+            "com.succez.bi/src/main/java/com/succez/commons/jdbc/ColumnTypes.java and web/static-file/types/common-meta-types.d.ts FieldDataType",
             format!(
                 "field.dataType {:?} is not a single platform type code; the loader silently uses only '{}'",
                 value, first
@@ -413,7 +413,7 @@ fn check_data_type_domain(diags: &mut Vec<Diag>, value: &str, path: &str, spec: 
         let diag = warn(
             path.to_string(),
             "field.dataType.unknown",
-            "com.succez.bi/src/main/java/com/succez/commons/jdbc/ColumnTypes.java:60 ColumnTypes.TYPES",
+            "com.succez.bi/src/main/java/com/succez/commons/jdbc/ColumnTypes.java and web/static-file/types/common-meta-types.d.ts FieldDataType",
             format!(
                 "field.dataType '{}' is outside the platform model type domain {:?}; the server preserves it but type behavior is undefined",
                 first, MODEL_TYPES
