@@ -1,8 +1,11 @@
 //! Versioned author front end. Only resolve performs I/O.
 mod contract;
+mod expression;
+mod steps;
+pub use expression::{bind_expr, BoundExpr, Expr, OPERATORS};
 mod snapshot;
 pub use contract::check_contract;
-pub use snapshot::{resolve, Snapshot, Source};
+pub use snapshot::{resolve, verify_destination, Snapshot, Source};
 
 use crate::model::{field_eq, ptr_escape, ptr_push, Diag};
 use serde_json::{json, Value};
@@ -35,6 +38,8 @@ fn keys(v: &Value, path: &str, allowed: &[&str]) -> Result<()> {
 #[derive(Debug, Clone)]
 pub struct Column {
     pub id: String,
+    /// Current author-visible name. The wire name may be disambiguated by a join.
+    pub binding: String,
     pub role: Option<String>,
     pub field: Value,
     pub dependencies: Vec<String>,
@@ -44,7 +49,7 @@ impl Column {
         self.field["name"].as_str().unwrap()
     }
     fn explain(&self) -> Value {
-        json!({"id":self.id,"role":self.role,"field":self.field,"dependencies":self.dependencies})
+        json!({"id":self.id,"role":self.role,"binding":self.binding,"field":self.field,"dependencies":self.dependencies})
     }
 }
 #[derive(Debug, Clone, Default)]
@@ -61,7 +66,7 @@ impl Scope {
             (None, string(reference, path)?)
         };
         let mut matches = self.0.iter().filter(|c| {
-            role.is_none_or(|r| c.role.as_deref() == Some(r)) && field_eq(name, c.name())
+            role.is_none_or(|r| c.role.as_deref() == Some(r)) && field_eq(name, &c.binding)
         });
         let found = matches.next().ok_or_else(|| {
             error(
@@ -149,12 +154,8 @@ pub fn compile(doc: &Value, snapshot: &Snapshot) -> Result<Compiled> {
         .ok_or_else(|| error("/from", "role", format!("unknown role {role:?}")))?;
     let mut plan = Plan::source(source, role);
     if let Some(steps) = doc.get("steps") {
-        if !array(steps, "/steps")?.is_empty() {
-            return Err(error(
-                "/steps/0/op",
-                "operation",
-                "unsupported operation",
-            ));
+        for (i, step) in array(steps, "/steps")?.iter().enumerate() {
+            steps::apply(&mut plan, step, &format!("/steps/{i}"))?;
         }
     }
     let (node, top_hints, bindings) = contract::output(&doc["output"], &plan.scope, &plan.head)?;
@@ -181,6 +182,10 @@ pub fn compile(doc: &Value, snapshot: &Snapshot) -> Result<Compiled> {
                             .strip_prefix("fields/")
                             .map(|f| format!("/output/{f}"))
                             .unwrap_or_else(|| path.clone())
+                    } else if path.starts_with("/steps/")
+                        && (suffix.ends_with("/exp") || suffix.ends_with("/filter"))
+                    {
+                        format!("{path}/expr")
                     } else {
                         path.clone()
                     };

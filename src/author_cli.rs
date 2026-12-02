@@ -53,6 +53,13 @@ pub(super) fn run(args: &[String]) -> ExitCode {
     let model = anchor
         .or(if mode == "gen" { out.as_deref() } else { None })
         .unwrap_or(file);
+    if let ("gen", Some(anchor), Some(destination)) = (mode.as_str(), anchor, out.as_deref()) {
+        if let Err(d) =
+            tblgen::author::verify_destination(&doc, Path::new(anchor), Path::new(destination))
+        {
+            return fail(d);
+        }
+    }
     let snap = match tblgen::author::resolve(&doc, Path::new(model)) {
         Ok(s) => s,
         Err(d) => return fail(d),

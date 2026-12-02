@@ -19,6 +19,7 @@ impl Source {
                         ptr_escape(role),
                         ptr_escape(f["name"].as_str().unwrap())
                     ),
+                    binding: f["name"].as_str().unwrap().into(),
                     role: Some(role.to_owned()),
                     field: f.clone(),
                     dependencies: vec![],
@@ -102,6 +103,54 @@ fn validate_source(fields: &[Value], path: &str) -> Result<()> {
     Ok(())
 }
 
+fn resource(
+    model_path: &Path,
+    located: Option<&project::Located>,
+    reference: &str,
+    path: &str,
+) -> Result<(String, std::path::PathBuf)> {
+    Ok(if let Some(at) = located {
+        let platform = project::resolve_reference(&at.platform_path, reference)
+            .ok_or_else(|| error(path, "reference", "invalid project reference"))?;
+        let disk = project::to_disk(&at.projects_root, &platform);
+        (platform, disk)
+    } else {
+        if reference.starts_with('$') {
+            return Err(error(
+                path,
+                "reference",
+                "platform reference requires model path in a project",
+            ));
+        }
+        let disk = model_path
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(reference);
+        let identity = project::normalized_new_path(&disk)
+            .map_err(|e| error(path, "reference", e.to_string()))?;
+        (identity.display().to_string(), disk)
+    })
+}
+
+/// Ensure the model written at destination will read exactly the resources compiled at anchor.
+pub fn verify_destination(doc: &Value, anchor: &Path, destination: &Path) -> Result<()> {
+    let a = project::locate_new(anchor);
+    let b = project::locate_new(destination);
+    for (role, r) in sources(doc)? {
+        let path = ptr_push("/sources", role);
+        let reference = string(r, &path)?;
+        let canonical = |at, located| -> Result<_> {
+            let (_, disk) = resource(at, located, reference, &path)?;
+            project::normalized_new_path(&disk)
+                .map_err(|e| error(&path, "reference", e.to_string()))
+        };
+        if canonical(anchor, a.as_ref())? != canonical(destination, b.as_ref())? {
+            return Err(error(&path,"relocation",format!("reference {reference:?} resolves to different sources at --model-path and -o; use the final model location")));
+        }
+    }
+    Ok(())
+}
+
 /// model_path anchors platform-relative references at the intended output .tbl.
 pub fn resolve(doc: &Value, model_path: &Path) -> Result<Snapshot> {
     let located = project::locate_new(model_path);
@@ -112,27 +161,7 @@ pub fn resolve(doc: &Value, model_path: &Path) -> Result<Snapshot> {
             return Err(error(&path, "role", "empty role"));
         }
         let reference = string(r, &path)?;
-        let (identity, disk) = if let Some(at) = &located {
-            let platform = project::resolve_reference(&at.platform_path, reference)
-                .ok_or_else(|| error(&path, "reference", "invalid project reference"))?;
-            let disk = project::to_disk(&at.projects_root, &platform);
-            (platform, disk)
-        } else {
-            if reference.starts_with('$') {
-                return Err(error(
-                    &path,
-                    "reference",
-                    "platform reference requires model path in a project",
-                ));
-            }
-            let disk = model_path
-                .parent()
-                .unwrap_or(Path::new("."))
-                .join(reference);
-            let identity = project::normalized_new_path(&disk)
-                .map_err(|e| error(&path, "reference", e.to_string()))?;
-            (identity.display().to_string(), disk)
-        };
+        let (identity, disk) = resource(model_path, located.as_ref(), reference, &path)?;
         let input = new::read_input(reference, &disk).map_err(|e| error(&path, "read", e))?;
         validate_source(&input.fields, &path)?;
         resolved.insert(

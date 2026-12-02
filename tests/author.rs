@@ -80,6 +80,9 @@ fn strict_author_contract_diagnostics() {
     ] {
         let mut d = doc();
         d["output"][0][key] = val;
+        if key == "dataType" {
+            d["output"][0].as_object_mut().unwrap().remove("decimal");
+        }
         assert_eq!(compile(&d, &snapshot()).err().unwrap().rule, err, "{key}");
     }
     let mut s = snapshot();
@@ -113,5 +116,194 @@ fn resolve_project_snapshot_uses_partitions_folders_and_saved_order() {
     std::fs::remove_file(file).unwrap();
     assert!(compile(&d, &s).is_ok());
     assert_eq!(resolve(&d, &anchor).unwrap_err().path, "/sources/orders");
+    std::fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn same_model_roles_and_structured_references_bind_distinct_ids() {
+    let src = &snapshot().sources["orders"];
+    let mut scope = src.scope("buyer");
+    scope.0.extend(src.scope("seller").0);
+    assert_eq!(
+        scope.bind(&json!("行"), "/col").unwrap_err().rule,
+        "author.field.ambiguous"
+    );
+    let a = scope
+        .bind(&json!({"role":"buyer","name":"行"}), "/col")
+        .unwrap();
+    let b = scope
+        .bind(&json!({"role":"seller","name":"行"}), "/col")
+        .unwrap();
+    assert_ne!(a.id, b.id);
+    let mut scope = src.scope("r");
+    scope.0[1].binding = "中]. = ' \\".into();
+    scope.0[1].field["name"] = json!("中]. = ' \\");
+    let expr =
+        tblgen::author::bind_expr(&scope, &json!({"col":scope.0[1].binding}), "/expr").unwrap();
+    assert_eq!(expr.render(), "[中]]. = ' \\]");
+    assert_eq!(expr.dependencies(), [scope.0[1].id.clone()]);
+}
+
+#[test]
+fn renamed_identity_and_computed_birth_are_explained_and_reproducible() {
+    let mut d = doc();
+    d["steps"] = json!([
+      {"op":"rename","column":"行","to":"中.=键"},
+      {"op":"rename","column":"中.=键","to":"编号"},
+      {"op":"derive","name":"行","isDimension":true,"expr":{"cast":{"col":"金额.a=1"},"dataType":"I","policy":"exact-i32-or-null"}},
+      {"op":"derive","name":"行","replace":true,"isDimension":true,"expr":{"col":"行"}}
+    ]);
+    let first = compile(&d, &snapshot()).unwrap();
+    let stages = first.explain["stages"].as_array().unwrap();
+    let id = &stages[0]["columns"][0]["id"];
+    assert_eq!(id, &stages[2]["columns"][0]["id"]);
+    assert_eq!(stages[2]["columns"][0]["binding"], "编号");
+    assert_eq!(
+        stages[3]["columns"][2]["dependencies"][0],
+        stages[0]["columns"][1]["id"]
+    );
+    assert_ne!(stages[3]["columns"][2]["id"], stages[4]["columns"][2]["id"]);
+    assert_eq!(
+        stages[4]["columns"][2]["dependencies"][0],
+        stages[3]["columns"][2]["id"]
+    );
+    let again = compile(&d, &snapshot()).unwrap();
+    assert_eq!(first.explain, again.explain);
+    assert_eq!(first.wire, again.wire);
+    d["steps"][1]["column"] = json!("行");
+    assert_eq!(
+        compile(&d, &snapshot()).err().unwrap().path,
+        "/steps/1/column"
+    );
+    d["steps"][1]["column"] = json!("中.=键");
+    d["steps"][1]["to"] = json!("金额.a=1");
+    assert_eq!(
+        compile(&d, &snapshot()).err().unwrap().rule,
+        "author.duplicate"
+    );
+}
+
+#[test]
+fn restricted_ast_and_opaque_diagnostics() {
+    let mut d = doc();
+    d["steps"] = json!([{"op":"derive","name":"v","isDimension":false,"expr":{"opaque":"FOO([行])","dataType":"N","length":10,"decimal":2}}]);
+    let c = compile(&d, &snapshot()).unwrap();
+    assert!(
+        c.explain["stages"][1]["operation"]["expression"]["analysis"]
+            .as_str()
+            .unwrap()
+            .contains("opaque")
+    );
+    d["steps"][0]["expr"] = json!({"opaque":"[missing]","dataType":"I"});
+    let e = compile(&d, &snapshot()).err().unwrap();
+    assert_eq!(e.rule, "err.exp.ref.notfound");
+    assert_eq!(e.path, "/steps/0/expr");
+    assert!(e.message.contains("spec /nodes/1"));
+    for (expr, rule) in [
+        (json!({"op":"arbitrary","args":[]}), "author.function"),
+        (
+            json!({"op":"add","args":[{"literal":"x","dataType":"C"},{"col":"行"}]}),
+            "author.type",
+        ),
+        (json!({"op":"eq","args":[]}), "author.arity"),
+        (
+            json!({"cast":{"col":"金额.a=1"},"dataType":"I"}),
+            "author.cast",
+        ),
+        (
+            json!({"cast":{"literal":"illegal","dataType":"C"},"dataType":"I","policy":"exact-i32-or-null"}),
+            "author.cast",
+        ),
+        (json!({"opaque":"foo()","dataType":"N"}), "author.precision"),
+        (json!({"col":"行","op":"mul"}), "author.unknown"),
+    ] {
+        d["steps"][0]["expr"] = expr;
+        assert_eq!(compile(&d, &snapshot()).err().unwrap().rule, rule);
+    }
+    d["steps"][0]["expr"] =
+        json!({"op":"add","args":[{"col":"金额.a=1"},{"literal":1.25,"dataType":"N"}]});
+    let c = compile(&d, &snapshot()).unwrap();
+    assert_eq!(
+        c.explain["stages"][1]["operation"]["expression"]["shape"],
+        json!({"dataType":"N","length":15,"decimal":2})
+    );
+}
+
+#[test]
+fn typed_null_reaches_addfield() {
+    let mut d = doc();
+    d["steps"] = json!([{"op":"derive","name":"待补","expr":{"literal":null,"dataType":"N"},"isDimension":false}]);
+    d["output"][0]["source"] = json!("待补");
+    let c = compile(&d, &snapshot()).unwrap();
+    assert_eq!(
+        c.wire["dataFlow"]["nodes"]["s1"]["steps"][0]["addField"]["exp"],
+        "NULL"
+    );
+}
+
+#[test]
+fn upstream_dbfield_is_optional_and_targets_are_complete() {
+    let mut snap = snapshot();
+    for f in &mut snap.sources.get_mut("orders").unwrap().fields {
+        f.as_object_mut().unwrap().remove("dbfield");
+    }
+    let mut d = doc();
+    d["output"].as_array_mut().unwrap().pop();
+    let c = compile(&d, &snap).unwrap();
+    assert_eq!(c.wire["measures"][0]["dbfield"], "total");
+    for (k, v) in [("length", json!(-999)), ("decimal", json!(87))] {
+        let mut d = doc();
+        d["output"][1][k] = v;
+        assert!(compile(&d, &snap).is_err(), "{k}");
+    }
+}
+
+#[test]
+fn independent_contract_checker_validates_both_operands() {
+    let empty = json!({ "dataFlow":{"nodes":{"default":{"type":"Output","fields":[{}]}}}, "dimensions":[{}] });
+    assert!(check_contract(&json!([{}]), &empty).is_err());
+    let mut d = doc();
+    d["output"].as_array_mut().unwrap().remove(0);
+    let mut wire = compile(&d, &snapshot()).unwrap().wire;
+    wire["measures"] = json!({});
+    assert!(check_contract(&d["output"], &wire).is_err());
+    wire["measures"] = json!([]);
+    for k in ["/dimensions", "/dataFlow/nodes/default/fields"] {
+        let arr = wire.pointer_mut(k).unwrap().as_array_mut().unwrap();
+        arr.push(arr[0].clone());
+    }
+    let arr = d["output"].as_array_mut().unwrap();
+    arr.push(arr[0].clone());
+    assert!(check_contract(&d["output"], &wire).is_err());
+}
+
+#[test]
+fn author_cli_detects_reference_relocation_before_writing() {
+    let tmp = std::env::temp_dir().join(format!("tblgen-author-anchor-{}", std::process::id()));
+    let input = json!({"dimensions":[id()],"measures":[amount()]});
+    for dir in ["a", "b"] {
+        std::fs::create_dir_all(tmp.join(dir)).unwrap();
+        std::fs::write(tmp.join(dir).join("orders.tbl"), input.to_string()).unwrap();
+    }
+    std::fs::write(tmp.join("author.json"), doc().to_string()).unwrap();
+    let run = |target: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_tblgen"))
+            .current_dir(&tmp)
+            .args([
+                "author",
+                "gen",
+                "author.json",
+                "--model-path",
+                "a/here.tbl",
+                "-o",
+                target,
+            ])
+            .output()
+            .unwrap()
+    };
+    let bad = run("b/actual.tbl");
+    assert!(!bad.status.success());
+    assert!(!tmp.join("b/actual.tbl").exists());
+    assert!(run("a/./actual.tbl").status.success());
     std::fs::remove_dir_all(tmp).unwrap();
 }
