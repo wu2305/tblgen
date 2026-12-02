@@ -81,3 +81,19 @@ tblgen check demo/total.tbl
 - `expectedCardinality` 支持 one-to-one、many-to-one、one-to-many、many-to-many。explain 给出声明位置、端点来源/角色、键 ID、ON 表达式、Join 节点、实例复用及未验证标记。真正基数由数据决定。
 - Rust 读外部 catalog 时，先 `resolve_catalog(doc, author_path)`，再 `compile_with_catalog(doc, &snapshot, &catalog)`。固定的 catalog 与源快照可在无文件 I/O 的条件下编译。内联形式也可继续用 `compile(doc, &snapshot)`。
 - 运行 `python3 scripts/test_author_relations.py`。该离线检查从生成 wire 重建 SQLite 查询，按行多重集验证双键、同表双角色、嵌套、重复与未匹配行、ON 与后置过滤；实际平台结果由 preview 验证。
+
+## 粒度与度量合同
+
+顶层可选 `contracts`，例如：
+
+```json
+{
+  "sourceGrain": {"columns":["订单号"],"evidence":{"kind":"declared"}},
+  "targetGrain": ["销售点"],
+  "metrics": [{"column":"金额","kind":"additive"}]
+}
+```
+
+`sourceGrain` 与 `metrics.column` 对应起始源列。`targetGrain` 使用最终输出名。`declared` 表示业务声明，`databaseConstraint` 另需约束的 `reference`，`dataCheck` 需检查的 `scope`、`reference` 及结果 `unique` 或 `duplicates`。编译器展示所给证据及其范围，不查询数据库。explain 按阶段列出键 ID、依据和失效原因。关联声明的基数需要按完整键在数据上核实，LEFT JOIN 的可空目标键有单独诊断。
+
+明确的 SUM 接受 additive 口径；对未知口径报告警告，对 weighted、ratio、snapshot 或 cumulative 原指标报告冲突。加权比率可分别聚合分子和分母，再用显式表达式计算并约定零分母行为。需要人工提供跨日累计的取数规则。

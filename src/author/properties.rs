@@ -190,6 +190,9 @@ pub(super) fn analyze(
                     if m["fn"] != "SUM" {
                         continue;
                     }
+                    if nullable.contains(m["inputId"].as_str().unwrap()) {
+                        nullable.insert(m["id"].as_str().unwrap().to_owned());
+                    }
                     let metric = metrics.get(m["inputId"].as_str().unwrap());
                     let p = format!("{path}/metrics/{i}");
                     match metric.and_then(|m|m["kind"].as_str()) {
@@ -232,7 +235,15 @@ pub(super) fn analyze(
         }
         // Dependencies carry immediate column IDs. Propagate outer-join
         // nullability through bound derived columns and pivot mappings.
-        for col in cols {
+        let mapped_column = |col: &&Value| match op["op"].as_str() {
+            Some("derive") => col["id"] == op["id"],
+            Some("unpivot") => op["headers"]
+                .as_array()
+                .unwrap()
+                .contains(&col["field"]["name"]),
+            _ => false,
+        };
+        for col in cols.iter().filter(mapped_column) {
             if col["dependencies"].as_array().is_some_and(|deps| {
                 deps.iter()
                     .filter_map(Value::as_str)
