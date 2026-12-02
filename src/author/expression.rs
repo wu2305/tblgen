@@ -31,6 +31,10 @@ pub struct BoundExpr {
     /// dataType, length and decimal only. "predicate" is internal.
     pub shape: Value,
 }
+pub(super) fn field_reference(name: &str) -> String {
+    format!("[{}]", name.replace(']', "]]"))
+}
+
 impl BoundExpr {
     pub fn data_type(&self) -> &str {
         self.shape["dataType"].as_str().unwrap()
@@ -64,7 +68,7 @@ impl BoundExpr {
         }
     }
     pub fn render(&self) -> String {
-        self.render_with(&|_, name| format!("[{}]", name.replace(']', "]]")))
+        self.render_with(&|_, name| field_reference(name))
     }
     pub(super) fn render_with(&self, column: &impl Fn(&str, &str) -> String) -> String {
         match &self.expr {

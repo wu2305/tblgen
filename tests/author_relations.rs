@@ -257,8 +257,18 @@ fn qualified_looking_literals_retain_distinct_source_identity() {
     let nodes = &c.wire["dataFlow"]["nodes"];
     for (i, name) in ["[q].[m]", "[s0].[id]", "[s1].[id]"].iter().enumerate() {
         let out = &nodes["default"]["fields"][i + 4];
-        assert_eq!(out["originalField"], *name);
-        assert_eq!(out["originalNode"], "s0");
+        // The original Join projection still carries the root; an ordered
+        // AddField copy has a direct expression and no fabricated root.
+        assert!(out.get("originalField").is_none());
+        let copies = c.explain["stages"].as_array().unwrap().last().unwrap()["operation"]["copies"]
+            .as_array()
+            .unwrap();
+        let copy = copies
+            .iter()
+            .find(|cp| cp["wireField"] == out["inputField"])
+            .unwrap();
+        assert_eq!(copy["columnId"], c.explain["output"][i + 4]["columnId"]);
+        assert_eq!(copy["columnId"], format!("source/trades/{name}"));
         assert_ne!(out["inputField"], "id");
         assert_ne!(out["inputField"], *name);
         assert_eq!(nodes["s1"]["steps"][i]["fields"], json!([name]));
@@ -269,7 +279,9 @@ fn qualified_looking_literals_retain_distinct_source_identity() {
             .find(|f| f["dbfield"] == format!("literal_{i}"))
             .unwrap();
         assert_eq!(projected["inputNode"], "s1");
-        assert_eq!(projected["inputField"], out["inputField"]);
+        assert_eq!(projected["originalField"], *name);
+        assert_eq!(projected["originalNode"], "s0");
+        assert_eq!(projected["name"], copy["sourceField"]);
     }
 }
 

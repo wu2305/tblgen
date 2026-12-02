@@ -108,9 +108,15 @@ pub(crate) struct Plan {
     pub head: String,
     pub scope: Scope,
     pub stages: Vec<Value>,
+    /// Query positions proven by typed AddField steps since the last reshape.
+    /// ModelTable and declarative fields arrays do not certify query order.
+    appended: BTreeMap<String, usize>,
 }
 impl Plan {
     fn push(&mut self, node: Value, path: &str, details: Value) {
+        if node["type"] != "Select" {
+            self.appended.clear();
+        }
         self.head = node["key"].as_str().unwrap().to_owned();
         self.stages.push(json!({"node":self.head,"path":path,"operation":details,"columns":self.scope.explain()}));
         self.nodes.push(node);
@@ -124,6 +130,7 @@ impl Plan {
             head: String::new(),
             scope,
             stages: vec![],
+            appended: BTreeMap::new(),
         };
         plan.push(json!({"key":"s0","type":"ModelTable","alias":"s0","config":{"moduleTablePath":source.reference},"fields":source.fields}),
                   &ptr_push("/sources",role),json!({"op":"from","role":role}));
@@ -183,7 +190,7 @@ pub fn compile_with_catalog(
     }
     let (mut node, top_hints, bindings) =
         contract::output(&doc["output"], &plan.scope, &plan.head)?;
-    contract::isolate_output_aliases(&mut plan, &mut node, &bindings);
+    contract::prepare_output(&mut plan, &mut node, &bindings);
     let output_index = plan.nodes.len();
     plan.nodes.push(node);
     plan.paths.push("/output".into());

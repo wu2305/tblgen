@@ -463,3 +463,76 @@ fn row_predicate_has_one_execution_operand_even_when_dependencies_are_unknown() 
         2
     );
 }
+
+#[test]
+fn output_order_copies_preserve_source_shapes_aliases_and_physical_contract() {
+    let mut s = snapshot();
+    let date = json!({"name":"when","dbfield":"dt","dataType":"D","isDimension":true,"length":-1});
+    let frac = json!({"name":"fraction","dbfield":"f","dataType":"N","length":2,"decimal":2,"isDimension":false});
+    s.sources.get_mut("orders").unwrap().fields = vec![
+        date.clone(),
+        frac.clone(),
+        json!({"name":"spare","dataType":"I","dbfield":"AUTHOR_S1_OUT_1","isDimension":true}),
+    ];
+    let mut d = doc();
+    d["output"] = json!([
+        {"name":"when","source":"fraction","dataType":"N","dbfield":"amount","length":2,"decimal":2,"isDimension":false},
+        {"name":"day","source":"when","dataType":"D","dbfield":"day_out","length":10,"isDimension":true},
+        {"name":"other","source":"fraction","dataType":"N","dbfield":"frac_again","length":4,"decimal":3,"isDimension":false}
+    ]);
+    let c = compile(&d, &s).unwrap();
+    let fields = &c.wire["dataFlow"]["nodes"]["default"]["fields"];
+    let prep = &c.wire["dataFlow"]["nodes"]["s1"]["steps"];
+    assert_eq!(prep[0]["addField"]["exp"], "[when]");
+    assert_eq!(prep[0]["addField"]["length"], -1);
+    assert_eq!(prep[0]["addField"]["name"], "author_s1_out_1_");
+    assert_eq!(prep[1]["addField"]["exp"], "[fraction]");
+    assert_eq!(prep[1]["addField"]["length"], 2);
+    assert_eq!(prep[1]["addField"]["decimal"], 2);
+    for (i, id) in [
+        "source/orders/fraction",
+        "source/orders/when",
+        "source/orders/fraction",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(c.explain["output"][i]["columnId"], *id);
+        assert_eq!(fields[i]["dbfield"], d["output"][i]["dbfield"]);
+    }
+    assert_eq!(fields[0]["originalField"], "fraction");
+    assert!(fields[1].get("originalField").is_none());
+    check_contract(&d["output"], &c.wire).unwrap();
+}
+
+#[test]
+fn known_appended_output_order_avoids_a_projection_even_after_logical_select() {
+    let mut d = doc();
+    d["steps"] = json!([
+        {"op":"derive","name":"extra","expr":{"literal":1,"dataType":"I"},"isDimension":true},
+        {"op":"select","columns":["extra","行"]}
+    ]);
+    d["output"] = json!([
+        {"name":"行","dbfield":"id","dataType":"I","isDimension":true},
+        {"name":"extra","dbfield":"v","dataType":"I","isDimension":true}
+    ]);
+    let c = compile(&d, &snapshot()).unwrap();
+    assert_eq!(c.spec["nodes"].as_array().unwrap().len(), 4);
+    d["output"].as_array_mut().unwrap().swap(0, 1);
+    let reversed = compile(&d, &snapshot()).unwrap();
+    let extra = &reversed.spec["nodes"][3];
+    assert_eq!(extra["steps"][0]["addField"]["exp"], "[行]");
+    assert_eq!(extra["steps"][1]["fields"], json!(["行"]));
+    // Two output aliases may read the same identity; the engine must receive
+    // distinct operands even if a later alias happens to be the input name.
+    d["steps"] = json!([]);
+    d["output"][0] =
+        json!({"name":"first","source":"行","dbfield":"v","dataType":"I","isDimension":true});
+    let aliases = compile(&d, &snapshot()).unwrap();
+    let fields = &aliases.wire["dataFlow"]["nodes"]["default"]["fields"];
+    assert_ne!(fields[0]["inputField"], fields[1]["inputField"]);
+    assert_eq!(
+        aliases.explain["output"][0]["columnId"],
+        aliases.explain["output"][1]["columnId"]
+    );
+}

@@ -163,6 +163,7 @@ fn derive(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
         path,
         json!({"op":"derive","id":id,"expression":expr.explain(),"replace":replace}),
     );
+    plan.appended.insert(id, plan.nodes.len());
     Ok(())
 }
 

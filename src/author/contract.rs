@@ -218,75 +218,111 @@ pub(super) fn output(
     Ok((node, top, bindings))
 }
 
-/// SuccBI resolves Output aliases in the predecessor's namespace. A renamed
-/// output must not shadow an unrelated input, even when that input is omitted.
-pub(super) fn isolate_output_aliases(plan: &mut Plan, node: &mut Value, bindings: &[Value]) {
-    let aliases: BTreeMap<_, _> = bindings
+/// Materialize just the suffix whose order cannot be proved. Output.fields
+/// and Select.fields alone do not change executable projection order.
+/// Each copy has its own wire identity, even for two aliases of one source.
+/// Logical output bindings continue to point to the original author IDs.
+pub(super) fn prepare_output(plan: &mut Plan, node: &mut Value, bindings: &[Value]) {
+    let key = plan.next_key();
+    let fields = node["fields"].as_array_mut().unwrap();
+    let by_id: BTreeMap<_, _> = plan.scope.0.iter().map(|c| (c.id.as_str(), c)).collect();
+    let mut columns: Vec<_> = bindings
         .iter()
-        .map(|b| {
-            (
-                b["name"].as_str().unwrap().to_uppercase(),
-                b["columnId"].as_str().unwrap(),
-            )
-        })
+        .map(|b| by_id[b["columnId"].as_str().unwrap()].clone())
         .collect();
-    let shadows = |c: &Column| {
-        aliases
-            .get(&c.name().to_uppercase())
-            .is_some_and(|id| *id != c.id)
-    };
-    if !plan.scope.0.iter().any(shadows) {
+    let targets: BTreeMap<_, _> = fields
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f["name"].as_str().unwrap().to_uppercase(), i))
+        .collect();
+    let physical: BTreeMap<_, _> = fields
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f["dbfield"].as_str().unwrap().to_uppercase(), i))
+        .collect();
+    let mut previous = None;
+    let prefix = columns
+        .iter()
+        .enumerate()
+        .take_while(|(i, col)| {
+            let rank = plan.appended.get(&col.id).copied().unwrap_or(0);
+            // The Output renamer also works in the predecessor namespace. A
+            // different output slot cannot safely use this column's current name.
+            let safe = targets
+                .get(&col.name().to_uppercase())
+                .is_none_or(|j| j == i)
+                && col.field["dbfield"]
+                    .as_str()
+                    .and_then(|db| physical.get(&db.to_uppercase()))
+                    .is_none_or(|j| j == i)
+                && !col.name().trim_start().starts_with('[')
+                && previous.is_none_or(|prior| rank > prior);
+            previous = Some(rank);
+            safe
+        })
+        .count();
+    let retained: HashSet<_> = columns[..prefix]
+        .iter()
+        .map(|c| c.name().to_uppercase())
+        .collect();
+    let drop: Vec<_> = plan
+        .scope
+        .0
+        .iter()
+        .filter(|c| !retained.contains(&c.name().to_uppercase()))
+        .map(Column::name)
+        .collect();
+    if prefix == fields.len() && !drop.iter().any(|n| targets.contains_key(&n.to_uppercase())) {
         return;
     }
 
-    let selected: HashSet<_> = aliases.values().copied().collect();
-    let mut steps = vec![];
-    let unused: Vec<_> = plan
+    let mut reserved: HashSet<_> = plan
         .scope
         .0
         .iter()
-        .filter(|c| !selected.contains(c.id.as_str()))
-        .map(Column::name)
+        .map(|c| &c.field)
+        .chain(fields.iter())
+        .flat_map(|f| {
+            ["name", "dbfield"]
+                .into_iter()
+                .filter_map(|k| f[k].as_str().map(str::to_uppercase))
+        })
         .collect();
-    if !unused.is_empty() {
-        steps.push(json!({"type":"RemoveField","fields":unused}));
-    }
-    plan.scope.0.retain(|c| selected.contains(c.id.as_str()));
-    let mut used: HashSet<_> = plan
-        .scope
-        .0
-        .iter()
-        .map(|c| c.name().to_uppercase())
-        .chain(aliases.keys().cloned())
-        .collect();
-    for (i, col) in plan
-        .scope
-        .0
+    let mut steps = Vec::new();
+    let mut step_paths = Vec::new();
+    let mut copies = Vec::new();
+    for (i, (col, field)) in columns
         .iter_mut()
+        .zip(fields.iter_mut())
         .enumerate()
-        .filter(|(_, c)| shadows(c))
+        .skip(prefix)
     {
-        let mut internal = format!("author_output_{i}");
-        while !used.insert(internal.to_uppercase()) {
-            internal.push('_');
+        let src = col.name().to_owned();
+        let mut name = format!("author_{key}_out_{i}");
+        while !reserved.insert(name.to_uppercase()) {
+            name.push('_');
         }
-        steps.push(json!({"type":"Refactor","fields":[col.name()],"refactor":{"rename":internal}}));
-        col.field["name"] = json!(internal);
-        for (f, b) in node["fields"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .zip(bindings)
-        {
-            if b["columnId"] == col.id {
-                f["inputField"] = json!(internal);
-            }
-        }
+        col.field["name"] = json!(name);
+        // Only the query binding is private. The physical copy already
+        // carries its final storage name before the Output projection.
+        col.field["dbfield"] = field["dbfield"].clone();
+        let mut operand = col.field.clone();
+        operand["exp"] = json!(expression::field_reference(&src));
+        steps.push(json!({"type":"AddField","fields":[name],"addField":operand}));
+        step_paths.push(format!("/output/{i}"));
+        field["inputField"] = json!(name);
+        copies.push(json!({"outputIndex":i,"columnId":col.id,"sourceField":src,"wireField":name}));
     }
-    let key = plan.next_key();
-    let fields: Vec<_> = plan.scope.0.iter().map(|c| &c.field).collect();
-    let select = json!({"type":"Select","key":key,"alias":key,"steps":steps,"fields":fields,"inputs":[plan.head]});
-    plan.push(select, "/output", json!({"op":"outputInputs"}));
+    if !drop.is_empty() {
+        steps.push(json!({"type":"RemoveField","fields":drop}));
+    }
+    let select = json!({"type":"Select","key":key,"alias":key,"inputs":[plan.head],"steps":steps});
+    plan.scope = Scope(columns);
+    plan.push(
+        select,
+        "/output",
+        json!({"op":"outputInputs","copies":copies,"stepPaths":step_paths}),
+    );
     node["inputs"] = json!([key]);
 }
 
