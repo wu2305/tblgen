@@ -1,6 +1,8 @@
 //! Versioned author front end. Only resolve performs I/O.
 mod contract;
 mod expression;
+mod relations;
+pub use relations::{resolve_catalog, Catalog};
 pub mod schema;
 mod steps;
 mod unpivot;
@@ -130,6 +132,16 @@ impl Plan {
 }
 
 pub fn compile(doc: &Value, snapshot: &Snapshot) -> Result<Compiled> {
+    let catalog = Catalog::inline(doc)?;
+    compile_with_catalog(doc, snapshot, &catalog)
+}
+
+pub fn compile_with_catalog(
+    doc: &Value,
+    snapshot: &Snapshot,
+    catalog: &Catalog,
+) -> Result<Compiled> {
+    catalog.verify(doc)?;
     keys(
         doc,
         "",
@@ -137,6 +149,7 @@ pub fn compile(doc: &Value, snapshot: &Snapshot) -> Result<Compiled> {
             "authorVersion",
             "sources",
             "from",
+            "catalog",
             "properties",
             "steps",
             "output",
@@ -157,9 +170,15 @@ pub fn compile(doc: &Value, snapshot: &Snapshot) -> Result<Compiled> {
         .get(role)
         .ok_or_else(|| error("/from", "role", format!("unknown role {role:?}")))?;
     let mut plan = Plan::source(source, role);
+    let mut relationships = relations::Relationships::new(catalog, snapshot, role);
     if let Some(steps) = doc.get("steps") {
         for (i, step) in array(steps, "/steps")?.iter().enumerate() {
-            steps::apply(&mut plan, step, &format!("/steps/{i}"))?;
+            let path = format!("/steps/{i}");
+            if step["op"] == "relate" {
+                relationships.expand(&mut plan, step, &path)?;
+            } else {
+                steps::apply(&mut plan, step, &path)?;
+            }
         }
     }
     let (node, top_hints, bindings) = contract::output(&doc["output"], &plan.scope, &plan.head)?;
@@ -208,6 +227,6 @@ pub fn compile(doc: &Value, snapshot: &Snapshot) -> Result<Compiled> {
         spec,
         wire,
         diagnostics,
-        explain: json!({"authorVersion":1,"sources":snapshot.manifest(),"stages":plan.stages,"output":bindings,"properties":properties}),
+        explain: json!({"authorVersion":1,"sources":snapshot.manifest(),"catalog":catalog.manifest(),"stages":plan.stages,"output":bindings,"properties":properties}),
     })
 }

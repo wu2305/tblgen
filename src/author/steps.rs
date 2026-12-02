@@ -38,7 +38,7 @@ fn rename(plan: &mut Plan, step: &Value, path: &str) -> Result<()> {
         .scope
         .0
         .iter()
-        .any(|c| field_eq(c.name(), to) && c.id != id)
+        .any(|c| (field_eq(c.name(), to) || field_eq(&c.binding, to)) && c.id != id)
     {
         return Err(error(
             &ptr_push(path, "to"),
@@ -80,12 +80,23 @@ fn derive(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
             .ok_or_else(|| error(&ptr_push(path, "replace"), "boolean", "expected boolean"))?,
         None => false,
     };
-    let old = plan.scope.0.iter().position(|c| field_eq(c.name(), name));
-    if old.is_some() != replace {
+    let old = if replace {
+        let c = plan.scope.bind(&s["name"], &ptr_push(path, "name"))?;
+        Some(plan.scope.0.iter().position(|x| x.id == c.id).unwrap())
+    } else {
+        None
+    };
+    if plan
+        .scope
+        .0
+        .iter()
+        .enumerate()
+        .any(|(i, c)| Some(i) != old && (field_eq(c.name(), name) || field_eq(&c.binding, name)))
+    {
         return Err(error(
             &ptr_push(path, "name"),
             "duplicate",
-            "derive inserts a new name; replace:true requires an existing column",
+            "computed name collides with a visible column",
         ));
     }
     let expr = bind_expr(&plan.scope, &s["expr"], &ptr_push(path, "expr"))?;
@@ -166,16 +177,17 @@ fn filter(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
         ));
     }
     let deps = expr.dependencies();
-    // The typed Filter step requires UI operands even for a constant predicate.
-    let operands: Vec<_> = plan
+    // Filter is a row predicate. The platform dispatches the step once per
+    // operand; keep the expression's full dependencies in explain only.
+    let anchor = plan
         .scope
         .0
         .iter()
-        .filter(|c| deps.is_empty() || expr.opaque() || deps.contains(&c.id))
-        .map(Column::name)
-        .collect();
+        .find(|c| deps.contains(&c.id))
+        .or_else(|| plan.scope.0.first())
+        .ok_or_else(|| error(path, "empty", "filter requires a visible column"))?;
     let node = plan.select_node(vec![
-        json!({"type":"Filter","fields":operands,"filter":expr.render()}),
+        json!({"type":"Filter","fields":[anchor.name()],"filter":expr.render()}),
     ]);
     plan.push(node, path, json!({"op":"filter","expr":expr.explain()}));
     Ok(())
@@ -265,7 +277,9 @@ fn aggregate(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
             None => &default_db,
         };
         if columns.iter().any(|c| {
-            field_eq(c.name(), name) || c.field["dbfield"].as_str().is_some_and(|s| field_eq(s, db))
+            field_eq(c.name(), name)
+                || field_eq(&c.binding, name)
+                || c.field["dbfield"].as_str().is_some_and(|s| field_eq(s, db))
         }) {
             return Err(error(
                 &p,

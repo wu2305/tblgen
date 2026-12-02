@@ -410,3 +410,51 @@ fn select_exclude_filter_and_aggregate_respect_stage_scopes() {
         json!([])
     );
 }
+
+#[test]
+fn opaque_line_comments_end_before_generated_delimiters() {
+    let mut d = doc();
+    let raw = json!({"opaque":"[行] + 2 // add two", "dataType":"I"});
+    d["steps"] = json!([
+        {"op":"derive","name":"single","isDimension":false,"expr":raw},
+        {"op":"derive","name":"nested","isDimension":false,"expr":{"op":"mul","args":[raw,{"literal":3,"dataType":"N"}]}},
+        {"op":"filter","expr":{"op":"not","args":[{"opaque":"[行] = 1 OR [行] = 2 // allowed","dataType":"predicate"}]}}
+    ]);
+    let c = compile(&d, &snapshot()).unwrap();
+    let nodes = &c.wire["dataFlow"]["nodes"];
+    assert_eq!(
+        nodes["s1"]["steps"][0]["addField"]["exp"],
+        "([行] + 2 // add two\n)"
+    );
+    assert_eq!(
+        nodes["s2"]["steps"][0]["addField"]["exp"],
+        "(([行] + 2 // add two\n) * 3)"
+    );
+    assert_eq!(
+        nodes["s3"]["steps"][0]["filter"],
+        "(NOT ([行] = 1 OR [行] = 2 // allowed\n))"
+    );
+}
+
+#[test]
+fn row_predicate_has_one_execution_operand_even_when_dependencies_are_unknown() {
+    let mut d = doc();
+    d["steps"] = json!([
+        {"op":"filter","expr":{"opaque":"RAND() > 0.5","dataType":"predicate"}},
+        {"op":"filter","expr":{"op":"lt","args":[{"col":"行"},{"col":"金额.a=1"}]}}
+    ]);
+    let c = compile(&d, &snapshot()).unwrap();
+    for node in ["s1", "s2"] {
+        assert_eq!(
+            c.wire["dataFlow"]["nodes"][node]["steps"][0]["fields"],
+            json!(["行"])
+        );
+    }
+    assert_eq!(
+        c.explain["stages"][2]["operation"]["expr"]["dependencies"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}

@@ -18,7 +18,17 @@ pub fn document() -> Value {
         json!({"fn":{"enum":["SUM","COUNT"]},"column":col,"name":text,"dbfield":text}),
         &["fn", "column", "name"],
     );
+    let segment = json!({"type":"string","minLength":1,"pattern":"^[^.]+$"});
+    let pair = obj(json!({"left":text,"right":text}), &["left", "right"]);
+    let relation = obj(
+        json!({"name":segment,"from":text,"to":text,"joinType":{"enum":["LeftJoin","InnerJoin"]},
+        "keys":{"type":"array","minItems":1,"items":pair},"on":expr,
+        "expectedCardinality":{"enum":["one-to-one","many-to-one","one-to-many","many-to-many"]}}),
+        &["name", "from", "to", "keys", "joinType"],
+    );
+    let catalog = obj(json!({"relations":list(relation)}), &["relations"]);
     let steps = json!({"oneOf":[
+        obj(json!({"op":{"const":"relate"},"path":{"type":"array","minItems":1,"items":segment},"as":segment,"on":expr}),&["op","path"]),
         obj(json!({"op":{"const":"filter"},"expr":expr}),&["op","expr"]),
         obj(json!({"op":{"const":"derive"},"name":text,"expr":expr,"isDimension":boolean,"dbfield":text,"replace":boolean}),&["op","name","expr","isDimension"]),
         obj(json!({"op":{"const":"rename"},"column":col,"to":text}),&["op","column","to"]),
@@ -31,12 +41,13 @@ pub fn document() -> Value {
     );
     let mut schema = obj(
         json!({"authorVersion":{"const":1},"sources":{"type":"object","minProperties":1,"additionalProperties":text},
-        "from":text,"steps":list(steps),"properties":{"type":"object"},"output":{"type":"array","minItems":1,"items":output}}),
+        "from":text,"catalog":{"oneOf":[text,{"$ref":"#/definitions/catalog"}]},"steps":list(steps),"properties":{"type":"object"},"output":{"type":"array","minItems":1,"items":output}}),
         &["authorVersion", "sources", "from", "output"],
     );
     schema["$schema"] = json!("http://json-schema.org/draft-07/schema#");
     schema["title"] = json!("tblgen author v1");
     schema["definitions"] = json!({
+        "catalog":catalog,
         "column":{"oneOf":[text,obj(json!({"role":text,"name":text}),&["role","name"])]},
         "expression":{"oneOf":[
             obj(json!({"col":col}),&["col"]),

@@ -22,7 +22,18 @@ def ident(name):
 def query(nodes, key="default"):
     node = nodes[key]
     if node["type"] == "ModelTable":
-        return "SELECT * FROM orders"
+        return "SELECT * FROM " + ident(Path(node["moduleTablePath"]).stem)
+    if node["type"] == "Join":
+        condition, = node["joinConditions"]
+        left, right = node["inputNodes"]
+        assert [left, right] == [condition["leftTable"], condition["rightTable"]]
+        join = {"LeftJoin": "LEFT JOIN", "InnerJoin": "INNER JOIN"}[condition["joinType"]]
+        select = [ident(f["inputNode"]) + "." + ident(f["inputField"]) + " AS " + ident(f["name"])
+                  for f in node["fields"]]
+        clauses = [c["exp"] if c["clauseType"] == 5 else c["leftExp"] + c["operator"] + c["rightExp"]
+                   for c in condition["clauses"]]
+        return (f"SELECT {', '.join(select)} FROM ({query(nodes, left)}) AS {ident(left)} "
+                f"{join} ({query(nodes, right)}) AS {ident(right)} ON " + " AND ".join(clauses))
     (parent,) = node["inputNodes"]
     source = query(nodes, parent)
     fields = node["fields"]

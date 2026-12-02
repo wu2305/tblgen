@@ -59,3 +59,25 @@ tblgen author explain examples/orders.author.json --model-path demo/total.tbl
 tblgen author gen examples/orders.author.json -o demo/total.tbl
 tblgen check demo/total.tbl
 ```
+
+## 命名关系
+
+`catalog` 接受含 `relations` 数组的内联对象，也可写外部 JSON 路径。外部文件相对作者文件定位；sources 仍相对最终模型或项目定位。可在多个加工中复用同一份 catalog，各自声明用到的 sources。完整双角色、嵌套、三表样例见 examples/trading.author.json 与 examples/trading.relations.json。
+
+```json
+{
+  "relations": [
+    {"name":"buyer","from":"trades","to":"accounts","joinType":"LeftJoin",
+     "keys":[{"left":"buyer_id","right":"id"},{"left":"revision","right":"revision"}],
+     "expectedCardinality":"many-to-one"}
+  ]
+}
+```
+
+- 每个 `(from,name)` 唯一。关系明确列出两端源角色、相同类型的有序等值键、LeftJoin 或 InnerJoin。名称使用原始逻辑列；键的 ID 在改名后保持，删除或替换使原键不可用。复合键全部参与 ON，以 AND 连接。不会推断遗漏的业务键。
+- `{"op":"relate","path":["buyer","region"]}` 从根开始逐段展开。结果用 `{"role":"buyer.region","name":"name"}` 绑定。叶子 `as` 可指定同一关系的新实例名。嵌套的前缀可引用已声明实例（包括带 ON 的别名）。段与别名不得含点；源字段名可含点。每段必须唯一，重复经过同一声明会给出循环诊断。
+- 同一实例、相同声明与 ON 的重复引用复用原 Join。在同一路径要求不同条件会报错，另给 `as` 可分别使用。双角色的字段保留不同 ID，即使指向同一物理源。相同逻辑名须用角色限定。
+- catalog 关系和 relate 步骤都可写 `on`，结构为 predicate AST。用 `{"col":{"role":"left","name":"buyer_id"}}` 或 right 绑定端点，支持 typed 字面量作条件参数。两处 ON 与键共同放在 Join。后续独立 filter 则作用于连接结果。LEFT JOIN 的 ON 不会被提前变成后置过滤。使用 opaque ON 会得到无法证明绑定的诊断。
+- `expectedCardinality` 支持 one-to-one、many-to-one、one-to-many、many-to-many。explain 给出声明位置、端点来源/角色、键 ID、ON 表达式、Join 节点、实例复用及未验证标记。真正基数由数据决定。
+- Rust 读外部 catalog 时，先 `resolve_catalog(doc, author_path)`，再 `compile_with_catalog(doc, &snapshot, &catalog)`。固定的 catalog 与源快照可在无文件 I/O 的条件下编译。内联形式也可继续用 `compile(doc, &snapshot)`。
+- 运行 `python3 scripts/test_author_relations.py`。该离线检查从生成 wire 重建 SQLite 查询，按行多重集验证双键、同表双角色、嵌套、重复与未匹配行、ON 与后置过滤；实际平台结果由 preview 验证。
