@@ -116,6 +116,79 @@ fn metric_contracts(doc: &Value, root: &Scope) -> Result<BTreeMap<String, Value>
     Ok(result)
 }
 
+#[derive(Clone)]
+struct MetricOrigins {
+    sources: BTreeSet<String>,
+    /// Every possible mapped value has a known, transparently copied contract.
+    /// Partial evidence can forbid SUM but cannot establish additivity.
+    complete: bool,
+}
+
+/// A fresh column ID does not change the meaning of a direct column copy.
+/// Inspect the validated author AST as well as its bound identity: a single
+/// dependency alone does not prove that arithmetic or opaque text is a copy.
+fn copied_metric<'a>(
+    expression: &Value,
+    bound: &Value,
+    origins: &'a BTreeMap<String, MetricOrigins>,
+) -> Option<&'a MetricOrigins> {
+    expression.get("col")?;
+    let dependencies = bound["dependencies"].as_array()?;
+    let [dependency] = dependencies.as_slice() else {
+        return None;
+    };
+    origins.get(dependency.as_str()?)
+}
+
+fn inherit_metrics(
+    doc: &Value,
+    path: &str,
+    operation: &Value,
+    columns: &[Value],
+    origins: &mut BTreeMap<String, MetricOrigins>,
+) {
+    match operation["op"].as_str() {
+        Some("derive") => {
+            if let Some(origin) = copied_metric(
+                &doc.pointer(path).unwrap()["expr"],
+                &operation["expression"],
+                origins,
+            ) {
+                let origin = origin.clone();
+                origins.insert(operation["id"].as_str().unwrap().into(), origin);
+            }
+        }
+        Some("unpivot") => {
+            let rows = doc.pointer(path).unwrap()["rows"].as_array().unwrap();
+            let bound = operation["mappings"].as_array().unwrap();
+            for (i, header) in operation["headers"].as_array().unwrap().iter().enumerate() {
+                // Keep known restrictions even when other mapping rows are
+                // unknown. Granting additivity requires complete evidence.
+                let mut origin = MetricOrigins {
+                    sources: BTreeSet::new(),
+                    complete: true,
+                };
+                for (row, expressions) in rows.iter().zip(bound) {
+                    if let Some(source) = copied_metric(&row[i], &expressions[i], origins) {
+                        origin.sources.extend(source.sources.iter().cloned());
+                        origin.complete &= source.complete;
+                    } else {
+                        origin.complete = false;
+                    }
+                }
+                if !origin.sources.is_empty() {
+                    let column = columns
+                        .iter()
+                        .find(|c| &c["field"]["name"] == header)
+                        .unwrap();
+                    origins.insert(column["id"].as_str().unwrap().into(), origin);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn relate(grain: &mut Grain, op: &Value, path: &str, diags: &mut Vec<Diag>) {
     let relation = &op["role"];
     let cardinality = &op["expectedCardinality"];
@@ -154,12 +227,25 @@ pub(super) fn analyze(
     )?;
     let mut grain = source_grain(contracts, root)?;
     let metrics = metric_contracts(contracts, root)?;
+    let mut metric_origins: BTreeMap<_, _> = metrics
+        .keys()
+        .map(|id| {
+            (
+                id.clone(),
+                MetricOrigins {
+                    sources: [id.clone()].into(),
+                    complete: true,
+                },
+            )
+        })
+        .collect();
     let mut nullable = BTreeSet::new();
     for stage in stages {
         let op = &stage["operation"];
         let path = stage["path"].as_str().unwrap();
         let cols = stage["columns"].as_array().unwrap();
         let visible = |id: &str| cols.iter().any(|c| c["id"] == id);
+        inherit_metrics(doc, path, op, cols, &mut metric_origins);
         match op["op"].as_str() {
             Some("relationSource") | Some("wireRename")
                 if op["op"] == "relationSource" || op["rightInput"] == true =>
@@ -193,13 +279,22 @@ pub(super) fn analyze(
                     if nullable.contains(m["inputId"].as_str().unwrap()) {
                         nullable.insert(m["id"].as_str().unwrap().to_owned());
                     }
-                    let metric = metrics.get(m["inputId"].as_str().unwrap());
+                    let origins = metric_origins.get(m["inputId"].as_str().unwrap());
                     let p = format!("{path}/metrics/{i}");
-                    match metric.and_then(|m|m["kind"].as_str()) {
-                        Some("additive") => {}
-                        Some(kind @ ("weighted"|"ratio"|"snapshot"|"cumulative")) =>
-                            return Err(error(&p,"metric",format!("SUM conflicts with {kind} contract; declare the business calculation explicitly"))),
-                        _ => warn(diags,&p,"metric","SUM was requested explicitly; add an additive metric contract to justify it across these groups"),
+                    if let Some(origins) = origins {
+                        for id in &origins.sources {
+                            let metric = &metrics[id];
+                            if let Some(kind @ ("weighted" | "ratio" | "snapshot" | "cumulative")) =
+                                metric["kind"].as_str()
+                            {
+                                return Err(error(&p,"metric",format!("SUM conflicts with {kind} contract from {}; declare the business calculation explicitly", metric["column"])));
+                            }
+                        }
+                    }
+                    if !origins.is_some_and(|o| {
+                        o.complete && o.sources.iter().all(|id| metrics[id]["kind"] == "additive")
+                    }) {
+                        warn(diags,&p,"metric","SUM was requested explicitly; add an additive metric contract to justify it across these groups");
                     }
                 }
             }
@@ -304,7 +399,16 @@ pub(super) fn analyze(
             warn(diags,p,"grain","target uniqueness not established; check the full key, multiplicity and NULL groups on data");
         }
     }
+    let metric_origins: Value = metric_origins
+        .iter()
+        .map(|(id, origins)| {
+            (
+                id.clone(),
+                json!({"sourceIds":origins.sources,"allValuesClassified":origins.complete}),
+            )
+        })
+        .collect();
     Ok(
-        json!({"outputGrain":grain.explain(),"metrics":metrics,"targetGrain":contracts.get("targetGrain"),"nullableJoinColumnIds":nullable}),
+        json!({"outputGrain":grain.explain(),"metrics":metrics,"metricOrigins":metric_origins,"targetGrain":contracts.get("targetGrain"),"nullableJoinColumnIds":nullable}),
     )
 }
