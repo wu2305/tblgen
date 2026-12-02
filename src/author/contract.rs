@@ -10,7 +10,10 @@ pub(super) const META: &[&str] = &[
     "isDimension",
 ];
 pub(super) fn metadata(f: &Value, path: &str, target: bool) -> Result<()> {
-    for k in ["name", "dbfield", "dataType"] {
+    if target || f.get("dbfield").is_some() {
+        string(&f["dbfield"], &ptr_push(path, "dbfield"))?;
+    }
+    for k in ["name", "dataType"] {
         string(&f[k], &ptr_push(path, k))?;
     }
     if !f["isDimension"].is_boolean() {
@@ -34,6 +37,22 @@ pub(super) fn metadata(f: &Value, path: &str, target: bool) -> Result<()> {
     for k in ["length", "decimal"] {
         if f.get(k).is_some() && f[k].as_i64().is_none() {
             return Err(error(&ptr_push(path, k), "metadata", "expected integer"));
+        }
+    }
+    if target && ty != "N" {
+        if f["length"].as_i64().is_some_and(|n| n != -1 && n <= 0) {
+            return Err(error(
+                &ptr_push(path, "length"),
+                "length",
+                "length must be positive or -1",
+            ));
+        }
+        if f["decimal"].as_i64().is_some_and(|n| n != 0) {
+            return Err(error(
+                &ptr_push(path, "decimal"),
+                "precision",
+                "non-numeric field cannot declare fractional digits",
+            ));
         }
     }
     if ty == "N" && target {
@@ -99,21 +118,13 @@ pub(super) fn compatible(src: &Value, dest: &Value, path: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn output(
-    contract: &Value,
-    scope: &Scope,
-    head: &str,
-) -> Result<(Value, Value, Vec<Value>)> {
+fn validate_contract(contract: &Value) -> Result<&[Value]> {
     let entries = array(contract, "/output")?;
     if entries.is_empty() {
         return Err(error("/output", "empty", "output must contain fields"));
     }
     let mut names = HashSet::new();
     let mut physical = HashSet::new();
-    let mut fields = vec![];
-    let mut bindings = vec![];
-    let mut hints = Value::Null;
-    let mut top = Value::Null;
     for (i, f) in entries.iter().enumerate() {
         let p = format!("/output/{i}");
         keys(
@@ -130,7 +141,16 @@ pub(super) fn output(
             ],
         )?;
         metadata(f, &p, true)?;
-        let name = f["name"].as_str().unwrap();
+        if let Some(r) = f.get("source") {
+            let p = ptr_push(&p, "source");
+            if r.is_object() {
+                keys(r, &p, &["role", "name"])?;
+                string(&r["role"], &ptr_push(&p, "role"))?;
+                string(&r["name"], &ptr_push(&p, "name"))?;
+            } else {
+                string(r, &p)?;
+            }
+        }
         for (seen, k) in [(&mut names, "name"), (&mut physical, "dbfield")] {
             if !seen.insert(f[k].as_str().unwrap().to_uppercase()) {
                 return Err(error(
@@ -140,6 +160,22 @@ pub(super) fn output(
                 ));
             }
         }
+    }
+    Ok(entries)
+}
+
+pub(super) fn output(
+    contract: &Value,
+    scope: &Scope,
+    head: &str,
+) -> Result<(Value, Value, Vec<Value>)> {
+    let mut fields = vec![];
+    let mut bindings = vec![];
+    let mut hints = Value::Null;
+    let mut top = Value::Null;
+    for (i, f) in validate_contract(contract)?.iter().enumerate() {
+        let p = format!("/output/{i}");
+        let name = f["name"].as_str().unwrap();
         let source = f.get("source").unwrap_or(&f["name"]);
         let col = scope.bind(
             source,
@@ -196,7 +232,7 @@ fn compare(f: &Value, w: &Value, path: &str) -> Result<()> {
 }
 /// Compare ordered Output fields AND authoritative top-level partitions, including absence.
 pub fn check_contract(contract: &Value, wire: &Value) -> Result<()> {
-    let expected = array(contract, "/output")?;
+    let expected = validate_contract(contract)?;
     let actual = wire
         .pointer("/dataFlow/nodes/default/fields")
         .and_then(Value::as_array)
@@ -208,7 +244,11 @@ pub fn check_contract(contract: &Value, wire: &Value) -> Result<()> {
         compare(f, w, &format!("/output/{i}"))?
     }
     for (key, dim) in [("dimensions", true), ("measures", false)] {
-        let mut partition = wire[key].as_array().into_iter().flatten();
+        let mut partition = match wire.get(key) {
+            Some(v) => array(v, &ptr_push("", key))?,
+            None => &[],
+        }
+        .iter();
         for (i, f) in expected
             .iter()
             .enumerate()

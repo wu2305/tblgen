@@ -5,7 +5,7 @@ mod steps;
 pub use expression::{bind_expr, BoundExpr, Expr, OPERATORS};
 mod snapshot;
 pub use contract::check_contract;
-pub use snapshot::{resolve, Snapshot, Source};
+pub use snapshot::{resolve, verify_destination, Snapshot, Source};
 
 use crate::model::{field_eq, ptr_escape, ptr_push, Diag};
 use serde_json::{json, Value};

@@ -80,6 +80,9 @@ fn strict_author_contract_diagnostics() {
     ] {
         let mut d = doc();
         d["output"][0][key] = val;
+        if key == "dataType" {
+            d["output"][0].as_object_mut().unwrap().remove("decimal");
+        }
         assert_eq!(compile(&d, &snapshot()).err().unwrap().rule, err, "{key}");
     }
     let mut s = snapshot();
@@ -236,4 +239,71 @@ fn typed_null_reaches_addfield() {
         c.wire["dataFlow"]["nodes"]["s1"]["steps"][0]["addField"]["exp"],
         "NULL"
     );
+}
+
+#[test]
+fn upstream_dbfield_is_optional_and_targets_are_complete() {
+    let mut snap = snapshot();
+    for f in &mut snap.sources.get_mut("orders").unwrap().fields {
+        f.as_object_mut().unwrap().remove("dbfield");
+    }
+    let mut d = doc();
+    d["output"].as_array_mut().unwrap().pop();
+    let c = compile(&d, &snap).unwrap();
+    assert_eq!(c.wire["measures"][0]["dbfield"], "total");
+    for (k, v) in [("length", json!(-999)), ("decimal", json!(87))] {
+        let mut d = doc();
+        d["output"][1][k] = v;
+        assert!(compile(&d, &snap).is_err(), "{k}");
+    }
+}
+
+#[test]
+fn independent_contract_checker_validates_both_operands() {
+    let empty = json!({ "dataFlow":{"nodes":{"default":{"type":"Output","fields":[{}]}}}, "dimensions":[{}] });
+    assert!(check_contract(&json!([{}]), &empty).is_err());
+    let mut d = doc();
+    d["output"].as_array_mut().unwrap().remove(0);
+    let mut wire = compile(&d, &snapshot()).unwrap().wire;
+    wire["measures"] = json!({});
+    assert!(check_contract(&d["output"], &wire).is_err());
+    wire["measures"] = json!([]);
+    for k in ["/dimensions", "/dataFlow/nodes/default/fields"] {
+        let arr = wire.pointer_mut(k).unwrap().as_array_mut().unwrap();
+        arr.push(arr[0].clone());
+    }
+    let arr = d["output"].as_array_mut().unwrap();
+    arr.push(arr[0].clone());
+    assert!(check_contract(&d["output"], &wire).is_err());
+}
+
+#[test]
+fn author_cli_detects_reference_relocation_before_writing() {
+    let tmp = std::env::temp_dir().join(format!("tblgen-author-anchor-{}", std::process::id()));
+    let input = json!({"dimensions":[id()],"measures":[amount()]});
+    for dir in ["a", "b"] {
+        std::fs::create_dir_all(tmp.join(dir)).unwrap();
+        std::fs::write(tmp.join(dir).join("orders.tbl"), input.to_string()).unwrap();
+    }
+    std::fs::write(tmp.join("author.json"), doc().to_string()).unwrap();
+    let run = |target: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_tblgen"))
+            .current_dir(&tmp)
+            .args([
+                "author",
+                "gen",
+                "author.json",
+                "--model-path",
+                "a/here.tbl",
+                "-o",
+                target,
+            ])
+            .output()
+            .unwrap()
+    };
+    let bad = run("b/actual.tbl");
+    assert!(!bad.status.success());
+    assert!(!tmp.join("b/actual.tbl").exists());
+    assert!(run("a/./actual.tbl").status.success());
+    std::fs::remove_dir_all(tmp).unwrap();
 }
