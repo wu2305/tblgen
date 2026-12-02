@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn apply(plan: &mut Plan, step: &Value, path: &str) -> Result<()> {
     let op = string(&step["op"], &ptr_push(path, "op"))?;
     match op {
+        "unpivot" => unpivot::apply(plan, step, path),
         "derive" => derive(plan, step, path),
         "rename" => rename(plan, step, path),
         _ => Err(error(

@@ -2,6 +2,7 @@
 mod contract;
 mod expression;
 mod steps;
+mod unpivot;
 pub use expression::{bind_expr, BoundExpr, Expr, OPERATORS};
 mod snapshot;
 pub use contract::check_contract;
