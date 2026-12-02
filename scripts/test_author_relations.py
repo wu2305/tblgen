@@ -57,6 +57,22 @@ def run():
         doc["steps"].append({"op": "filter", "expr": condition})
         condition["args"][0]["col"]["role"] = "buyer"
         assert rows(doc, "post-filter.json") == Counter({(1, "Alpha", "Gamma", "West"): 2})
+        # Literal logical names that look like qualified reads must keep their
+        # own values even when the qualifier matches a generated source alias.
+        literal_doc = json.loads((ROOT / "examples/trading.author.json").read_text())
+        literal_doc["sources"]["trades"] = "literal_trades.tbl"
+        special = ["[q].[m]", "[s0].[id]", "[s1].[id]"]
+        fields = "id:I,buyer_id:I,seller_id:I,revision:I," + ",".join(
+            f"{name}=special{i}:I" for i, name in enumerate(special))
+        cli("new", "ods", "--table", "literal_trades", "--source-table", "literal_trades",
+            "--source-datasource", "db", "--extract", "false", "--fields", fields,
+            "-o", model / "literal_trades.tbl")
+        conn.execute('CREATE TABLE literal_trades AS SELECT *, 101 AS "[q].[m]", '
+                     '202 AS "[s0].[id]", 303 AS "[s1].[id]" FROM trades WHERE id=2')
+        literal_doc["output"] = literal_doc["output"][:1] + [
+            {"name": name, "source": {"role": "trades", "name": name}, "dbfield": f"v{i}",
+             "dataType": "I", "isDimension": True} for i, name in enumerate(special)]
+        assert rows(literal_doc, "literal-names.json") == Counter({(2, 101, 202, 303): 1})
         # Changing just the key declaration makes the reference oracle fail.
         catalog = json.loads((author / "trading.relations.json").read_text())
         del catalog["relations"][0]["keys"][1]
