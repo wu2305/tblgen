@@ -4,6 +4,7 @@ mod expression;
 pub mod schema;
 mod steps;
 mod unpivot;
+mod properties;
 pub use expression::{bind_expr, BoundExpr, Expr, OPERATORS};
 mod snapshot;
 pub use contract::check_contract;
@@ -139,6 +140,7 @@ pub fn compile(doc: &Value, snapshot: &Snapshot) -> Result<Compiled> {
             "properties",
             "steps",
             "output",
+            "contracts",
         ],
     )?;
     if doc["authorVersion"].as_u64() != Some(1) {
@@ -201,10 +203,11 @@ pub fn compile(doc: &Value, snapshot: &Snapshot) -> Result<Compiled> {
     }
     let wire = wire.ok_or_else(|| error("", "backend", "gen produced no model"))?;
     check_contract(&doc["output"], &wire)?;
+    let properties = properties::analyze(doc, &source.scope(role), &mut plan.stages, &bindings, &mut diagnostics)?;
     Ok(Compiled {
         spec,
         wire,
         diagnostics,
-        explain: json!({"authorVersion":1,"sources":snapshot.manifest(),"stages":plan.stages,"output":bindings}),
+        explain: json!({"authorVersion":1,"sources":snapshot.manifest(),"stages":plan.stages,"output":bindings,"properties":properties}),
     })
 }
