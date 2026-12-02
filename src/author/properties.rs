@@ -161,7 +161,9 @@ pub(super) fn analyze(
         let cols = stage["columns"].as_array().unwrap();
         let visible = |id: &str| cols.iter().any(|c| c["id"] == id);
         match op["op"].as_str() {
-            Some("relationSource") => {
+            Some("relationSource") | Some("wireRename")
+                if op["op"] == "relationSource" || op["rightInput"] == true =>
+            {
                 stage["grain"] = json!({"keyIds":null,"reason":"independent right input; uniqueness unverified"});
                 continue;
             }
@@ -227,6 +229,17 @@ pub(super) fn analyze(
                 }
             }
             _ => {}
+        }
+        // Dependencies carry immediate column IDs. Propagate outer-join
+        // nullability through bound derived columns and pivot mappings.
+        for col in cols {
+            if col["dependencies"].as_array().is_some_and(|deps| {
+                deps.iter()
+                    .filter_map(Value::as_str)
+                    .any(|id| nullable.contains(id))
+            }) {
+                nullable.insert(col["id"].as_str().unwrap().to_owned());
+            }
         }
         if grain
             .key

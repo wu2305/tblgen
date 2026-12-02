@@ -209,8 +209,10 @@ pub fn compile_with_catalog(
                         .strip_prefix("steps/")
                         .and_then(|s| s.split('/').next()?.parse::<usize>().ok())
                         .and_then(|idx| {
+                            let node_key = &spec["nodes"][i]["key"];
                             plan.stages
-                                .get(i)?
+                                .iter()
+                                .find(|stage| &stage["node"] == node_key)?
                                 .pointer("/operation/stepPaths")?
                                 .get(idx)?
                                 .as_str()

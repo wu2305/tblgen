@@ -289,7 +289,7 @@ impl<'a> Relationships<'a> {
                         format!("relationship {source_role}/{name} needs source {target}"),
                     )
                 })?;
-                safe_projection_names(plan, path);
+                safe_projection_names(plan, path, false);
                 let lp = plan.head.clone();
                 let left_schema = &self.sources.sources[source_role];
                 let left = endpoint_scope(left_schema, &parent_role, &plan.scope);
@@ -297,7 +297,7 @@ impl<'a> Relationships<'a> {
                 let src_key = plan.next_key();
                 plan.push(json!({"key":src_key,"type":"ModelTable","alias":src_key,"config":{"moduleTablePath":right.reference},"fields":right.fields}),
                     path,json!({"op":"relationSource","source":target,"role":role}));
-                safe_projection_names(plan, path);
+                safe_projection_names(plan, path, true);
                 let rp = plan.head.clone();
                 let right_scope = std::mem::replace(&mut plan.scope, previous);
                 let edge = Edge {
@@ -335,7 +335,7 @@ impl<'a> Relationships<'a> {
 /// query reference, even with an explicit inputNode. Rename bracket-leading
 /// wire names in a single-input Select, where Refactor operands are literal
 /// names. Author-visible names, IDs, physical names and origin are retained.
-fn safe_projection_names(plan: &mut Plan, path: &str) {
+fn safe_projection_names(plan: &mut Plan, path: &str, right_input: bool) {
     let key = plan.next_key();
     let mut used: BTreeSet<_> = plan
         .scope
@@ -360,7 +360,7 @@ fn safe_projection_names(plan: &mut Plan, path: &str) {
         plan.push(
             json!({"key":key,"alias":key,"type":"Select","inputs":[plan.head],"steps":steps}),
             path,
-            json!({"op":"wireRename","columns":mappings}),
+            json!({"op":"wireRename","rightInput":right_input,"columns":mappings}),
         );
     }
 }
