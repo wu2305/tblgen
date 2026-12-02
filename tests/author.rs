@@ -327,3 +327,27 @@ fn opaque_operands_keep_their_own_precedence() {
         "(NOT ([行] = 1 OR [行] = 2))"
     );
 }
+
+#[test]
+fn new_ods_integer_zero_length_sentinel_roundtrips() {
+    use tblgen::new::{ods_spec, parse_fields, Common};
+    let common = Common {
+        table: "ss".into(),
+        schema: None,
+        datasource: None,
+        extract: false,
+        version: None,
+    };
+    let fields = parse_fields("id:I", false).unwrap();
+    let spec = ods_spec(&common, &fields, "db", None, "src").unwrap();
+    let ods = tblgen::generate(&spec).unwrap();
+    let f = &ods["dimensions"][0];
+    assert_eq!(f["length"], 0);
+    let mut s = snapshot();
+    s.sources.get_mut("orders").unwrap().fields = vec![f.clone()];
+    let mut d = doc();
+    d["output"] =
+        json!([{"name":"id","dataType":"I","isDimension":true,"dbfield":"ID","length":0}]);
+    let result = compile(&d, &s).unwrap();
+    assert_eq!(result.wire["dimensions"][0]["length"], 0);
+}

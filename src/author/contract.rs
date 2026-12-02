@@ -40,11 +40,11 @@ pub(super) fn metadata(f: &Value, path: &str, target: bool) -> Result<()> {
         }
     }
     if target && ty != "N" {
-        if f["length"].as_i64().is_some_and(|n| n != -1 && n <= 0) {
+        if f["length"].as_i64().is_some_and(|n| n < -1) {
             return Err(error(
                 &ptr_push(path, "length"),
                 "length",
-                "length must be positive or -1",
+                "length must be nonnegative or -1",
             ));
         }
         if f["decimal"].as_i64().is_some_and(|n| n != 0) {
