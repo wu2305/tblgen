@@ -307,3 +307,23 @@ fn author_cli_detects_reference_relocation_before_writing() {
     assert!(run("a/./actual.tbl").status.success());
     std::fs::remove_dir_all(tmp).unwrap();
 }
+
+#[test]
+fn opaque_operands_keep_their_own_precedence() {
+    let scope = snapshot().sources["orders"].scope("r");
+    let expr = json!({"op":"mul","args":[{"opaque":"[行] + 2","dataType":"I"},{"literal":3,"dataType":"N"}]});
+    assert_eq!(
+        tblgen::author::bind_expr(&scope, &expr, "/e")
+            .unwrap()
+            .render(),
+        "(([行] + 2) * 3)"
+    );
+    let expr =
+        json!({"op":"not","args":[{"opaque":"[行] = 1 OR [行] = 2","dataType":"predicate"}]});
+    assert_eq!(
+        tblgen::author::bind_expr(&scope, &expr, "/e")
+            .unwrap()
+            .render(),
+        "(NOT ([行] = 1 OR [行] = 2))"
+    );
+}
