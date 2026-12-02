@@ -23,6 +23,13 @@ description: 离线生成、校验、反解和维护 SuccBI 的 .tbl 加工模�
 | 只改脚本 | 输出字段契约不变时只改 `.action.ts`；字段/类型改变时同步 Script 节点和下游 | 脚本和依赖模型检查；未执行就明确写未执行 |
 | 读/改存量 | `decompile` 后先看形态和 stderr；按下方能力表选择编辑路径 | 无修改往返与改后检查分别说明 |
 
+### 从上游模型按固定合同生成
+
+1. 运行 `author resolve <作者文件> --model-path <最终路径>` 查看 sources 各角色的上游逻辑名与类型。作者文件顶层使用 authorVersion:1、sources、from、steps、output，可写 properties。
+2. 复制包内 examples/orders.author.json 的结构。仅写增量步骤，按业务要求选择 filter、derive、rename、select、exclude、aggregate。列引用使用完整逻辑名或 {role,name}。COUNT 明确计哪列，SUM 明确求和哪列。typed NULL 用 {"literal":null,"dataType":"N"}。
+3. output 数组逐项声明 name/dbfield/dataType/isDimension，N 指定 length/decimal、C 指定 length。source 映射到可见列，同名可省。N→I 的 cast 需要 policy:"exact-i32-or-null"，小数和越界置 NULL；须确认与业务约定一致。
+4. `author schema` 查询完整语法，`author explain` 核对阶段、ID 和依赖，`author spec` 可导出中间规格。以上命令（除 schema）用 --model-path 指向最终目标。执行 `author gen 作者文件 -o 最终.tbl` 和 `check 项目`。遇到 author.precision 或 author.conversion 应核对源类型和业务转换策略；author.field.missing 应核对来源、改名和当前投影。行结果通过独立数据或引擎验证。
+
 ### 开工的五项信息
 
 先从现有模型、源字段声明、仓库约定和用户要求读取；已有依据时不重复提问。

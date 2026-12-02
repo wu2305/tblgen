@@ -351,3 +351,62 @@ fn new_ods_integer_zero_length_sentinel_roundtrips() {
     let result = compile(&d, &s).unwrap();
     assert_eq!(result.wire["dimensions"][0]["length"], 0);
 }
+
+#[test]
+fn select_exclude_filter_and_aggregate_respect_stage_scopes() {
+    let mut d = doc();
+    d["steps"] = json!([
+        {"op":"select","columns":["金额.a=1","行"]},
+        {"op":"filter","expr":{"op":"isNotNull","args":[{"col":"行"}]}},
+        {"op":"aggregate","groupBy":["行"],"metrics":[{"fn":"SUM","column":"金额.a=1","name":"和"},{"fn":"COUNT","column":"金额.a=1","name":"非空数"}]}
+    ]);
+    d["output"][0]["source"] = json!("和");
+    let c = compile(&d, &snapshot()).unwrap();
+    let nodes = &c.wire["dataFlow"]["nodes"];
+    assert_eq!(nodes["s1"]["fields"][0]["name"], "金额.a=1");
+    assert_eq!(nodes["s2"]["steps"][0]["filter"], "([行] IS NOT NULL)");
+    assert_eq!(nodes["s3"]["groupFields"], json!(["行"]));
+    assert_eq!(nodes["s3"]["fields"][2]["aggType"], "COUNT");
+    assert_eq!(nodes["s3"]["fields"][2]["inputField"], "金额.a=1");
+    for (changed, rule) in [
+        (
+            json!({"op":"exclude","columns":["行"]}),
+            "author.field.missing",
+        ),
+        (
+            json!({"op":"select","columns":["行","行"]}),
+            "author.duplicate",
+        ),
+        (json!({"op":"filter","expr":{"col":"行"}}), "author.type"),
+        (
+            json!({"op":"exclude","columns":["行","金额.a=1"]}),
+            "author.empty",
+        ),
+    ] {
+        let mut bad = d.clone();
+        bad["steps"][0] = changed;
+        assert_eq!(compile(&bad, &snapshot()).err().unwrap().rule, rule);
+    }
+    d["steps"][2]["metrics"][0]["fn"] = json!("AVG");
+    assert_eq!(
+        compile(&d, &snapshot()).err().unwrap().rule,
+        "author.aggregate"
+    );
+    d["steps"][2]["metrics"][0]["fn"] = json!("SUM");
+    d["output"][0]["source"] = json!("金额.a=1");
+    assert_eq!(
+        compile(&d, &snapshot()).err().unwrap().rule,
+        "author.field.missing"
+    );
+    d["output"][0]["source"] = json!("和");
+    d["steps"][2]["groupBy"] = json!([]);
+    assert_eq!(
+        compile(&d, &snapshot()).err().unwrap().path,
+        "/output/1/name"
+    );
+    d["output"].as_array_mut().unwrap().pop();
+    assert_eq!(
+        compile(&d, &snapshot()).unwrap().wire["dataFlow"]["nodes"]["s3"]["groupFields"],
+        json!([])
+    );
+}
