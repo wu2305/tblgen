@@ -19,6 +19,7 @@ impl Source {
                         ptr_escape(role),
                         ptr_escape(f["name"].as_str().unwrap())
                     ),
+                    binding: f["name"].as_str().unwrap().into(),
                     role: Some(role.to_owned()),
                     field: f.clone(),
                     dependencies: vec![],
