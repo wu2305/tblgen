@@ -33,6 +33,7 @@ use output::{json_text, write_exclusive_all, write_out};
 const USAGE: &str = "tblgen — offline .tbl <-> spec-format v1 converter
 
 USAGE:
+    tblgen author schema
     tblgen author resolve|spec|gen|explain <author.json> [--model-path model.tbl] [-o path]
     tblgen gen <spec.json> [-o out.tbl]
     tblgen decompile <file.tbl> [-o out.json]

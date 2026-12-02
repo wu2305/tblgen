@@ -1,0 +1,22 @@
+{
+  "authorVersion": 1,
+  "sources": {"orders": "orders.tbl"},
+  "from": "orders",
+  "properties": {"extractDataEnabled": false},
+  "steps": [
+    {"op": "filter", "expr": {"op": "isNotNull", "args": [{"col": "门店"}]}},
+    {"op": "rename", "column": "门店", "to": "销售点"},
+    {"op": "derive", "name": "含费金额", "expr": {"op": "add", "args": [{"col": "金额"}, {"literal": 1, "dataType": "N"}]}, "isDimension": false},
+    {"op": "exclude", "columns": ["备注"]},
+    {"op": "select", "columns": ["销售点", "含费金额", "订单号"]},
+    {"op": "aggregate", "groupBy": ["销售点"], "metrics": [
+      {"fn": "SUM", "column": "含费金额", "name": "合计"},
+      {"fn": "COUNT", "column": "订单号", "name": "笔数"}
+    ]}
+  ],
+  "output": [
+    {"name": "销售点", "dbfield": "store", "dataType": "C", "length": 40, "isDimension": true},
+    {"name": "笔数", "dbfield": "order_count", "dataType": "I", "isDimension": false},
+    {"name": "合计", "dbfield": "total", "dataType": "N", "length": 18, "decimal": 2, "isDimension": false}
+  ]
+}

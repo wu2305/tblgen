@@ -6,6 +6,9 @@ pub(super) fn apply(plan: &mut Plan, step: &Value, path: &str) -> Result<()> {
         "unpivot" => unpivot::apply(plan, step, path),
         "derive" => derive(plan, step, path),
         "rename" => rename(plan, step, path),
+        "filter" => filter(plan, step, path),
+        "select" | "exclude" => project(plan, step, path, op),
+        "aggregate" => aggregate(plan, step, path),
         _ => Err(error(
             &ptr_push(path, "op"),
             "operation",
@@ -148,6 +151,184 @@ fn derive(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
         node,
         path,
         json!({"op":"derive","id":id,"expression":expr.explain(),"replace":replace}),
+    );
+    Ok(())
+}
+
+fn filter(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
+    keys(s, path, &["op", "expr"])?;
+    let expr = bind_expr(&plan.scope, &s["expr"], &ptr_push(path, "expr"))?;
+    if expr.data_type() != "predicate" {
+        return Err(error(
+            &ptr_push(path, "expr"),
+            "type",
+            "filter requires a predicate",
+        ));
+    }
+    let deps = expr.dependencies();
+    // The typed Filter step requires UI operands even for a constant predicate.
+    let operands: Vec<_> = plan
+        .scope
+        .0
+        .iter()
+        .filter(|c| deps.is_empty() || expr.opaque() || deps.contains(&c.id))
+        .map(Column::name)
+        .collect();
+    let node = plan.select_node(vec![
+        json!({"type":"Filter","fields":operands,"filter":expr.render()}),
+    ]);
+    plan.push(node, path, json!({"op":"filter","expr":expr.explain()}));
+    Ok(())
+}
+fn bound_list(scope: &Scope, list: &Value, path: &str) -> Result<Vec<Column>> {
+    let mut seen = std::collections::HashSet::new();
+    array(list, path)?
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let p = format!("{path}/{i}");
+            let c = scope.bind(r, &p)?;
+            if !seen.insert(&c.id) {
+                return Err(error(
+                    &p,
+                    "duplicate",
+                    format!("repeated field {}", c.binding),
+                ));
+            }
+            Ok(c.clone())
+        })
+        .collect()
+}
+fn project(plan: &mut Plan, s: &Value, path: &str, op: &str) -> Result<()> {
+    keys(s, path, &["op", "columns"])?;
+    let selected = bound_list(&plan.scope, &s["columns"], &ptr_push(path, "columns"))?;
+    let (listed, unlisted): (Vec<_>, Vec<_>) = plan
+        .scope
+        .0
+        .iter()
+        .cloned()
+        .partition(|c| selected.iter().any(|s| s.id == c.id));
+    let (keep, drop) = if op == "exclude" {
+        (unlisted, listed)
+    } else {
+        (selected, unlisted)
+    };
+    if keep.is_empty() {
+        return Err(error(
+            &ptr_push(path, "columns"),
+            "empty",
+            "projection leaves no visible fields",
+        ));
+    }
+    let mut steps = vec![];
+    if !drop.is_empty() {
+        steps.push(json!({"type":"RemoveField","fields":drop.iter().map(Column::name).collect::<Vec<_>>()}))
+    }
+    let mut node = plan.select_node(steps);
+    node["fields"] = json!(keep.iter().map(|c| &c.field).collect::<Vec<_>>());
+    plan.scope = Scope(keep);
+    plan.push(node, path, json!({"op":op,"columns":s["columns"]}));
+    Ok(())
+}
+
+fn aggregate(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
+    keys(s, path, &["op", "groupBy", "metrics"])?;
+    let mut columns = bound_list(&plan.scope, &s["groupBy"], &ptr_push(path, "groupBy"))?;
+    let groups: Vec<_> = columns.iter().map(|c| c.name().to_owned()).collect();
+    let group_ids: Vec<_> = columns.iter().map(|c| c.id.clone()).collect();
+    let mut fields = vec![];
+    for c in &mut columns {
+        c.field["isDimension"] = json!(true);
+        let mut f = c.field.clone();
+        f["inputField"] = json!(c.name());
+        fields.push(f);
+    }
+    let metrics = array(&s["metrics"], &ptr_push(path, "metrics"))?;
+    if metrics.is_empty() {
+        return Err(error(
+            &ptr_push(path, "metrics"),
+            "empty",
+            "aggregate requires explicit metrics",
+        ));
+    }
+    let mut metric_plan = vec![];
+    let key = plan.next_key();
+    for (i, m) in metrics.iter().enumerate() {
+        let p = format!("{path}/metrics/{i}");
+        keys(m, &p, &["fn", "column", "name", "dbfield"])?;
+        let name = string(&m["name"], &ptr_push(&p, "name"))?;
+        let function = string(&m["fn"], &ptr_push(&p, "fn"))?;
+        let input = plan.scope.bind(&m["column"], &ptr_push(&p, "column"))?;
+        let default_db = format!("author_{key}_{i}");
+        let db = match m.get("dbfield") {
+            Some(v) => string(v, &ptr_push(&p, "dbfield"))?,
+            None => &default_db,
+        };
+        if columns.iter().any(|c| {
+            field_eq(c.name(), name) || c.field["dbfield"].as_str().is_some_and(|s| field_eq(s, db))
+        }) {
+            return Err(error(
+                &p,
+                "duplicate",
+                "group/metric name or physical field collision",
+            ));
+        }
+        let mut f = json!({"name":name,"dbfield":db,"isDimension":false});
+        match function {
+            // Explicit metadata prevents a COUNT from inheriting its operand's decimal scale.
+            "COUNT" => {
+                f["dataType"] = json!("I");
+                f["length"] = json!(19);
+                f["decimal"] = json!(0);
+            }
+            "SUM" => {
+                match input.field["dataType"].as_str() {
+                    Some("I") => {
+                        f["length"] = json!(19);
+                        f["decimal"] = json!(0);
+                    }
+                    Some("N") => {
+                        f["length"] = input.field["length"].clone();
+                        f["decimal"] = input.field["decimal"].clone();
+                    }
+                    _ => {
+                        return Err(error(
+                            &ptr_push(&p, "column"),
+                            "type",
+                            "SUM requires numeric operand",
+                        ))
+                    }
+                }
+                f["dataType"] = json!("N");
+                contract::metadata(&f, &p, true)?;
+            }
+            _ => {
+                return Err(error(
+                    &ptr_push(&p, "fn"),
+                    "aggregate",
+                    "supported aggregate functions: SUM, COUNT(column)",
+                ))
+            }
+        }
+        let id = format!("metric/{key}/{i}");
+        columns.push(Column {
+            id: id.clone(),
+            role: None,
+            binding: name.into(),
+            field: f.clone(),
+            dependencies: vec![input.id.clone()],
+        });
+        f["aggType"] = json!(function);
+        f["inputField"] = json!(input.name());
+        fields.push(f);
+        metric_plan.push(json!({"id":id,"fn":function,"inputId":input.id}));
+    }
+    let node = json!({"key":key,"alias":key,"type":"Agg","inputs":[plan.head],"config":{"groupFields":groups},"fields":fields});
+    plan.scope = Scope(columns);
+    plan.push(
+        node,
+        path,
+        json!({"op":"aggregate","groupIds":group_ids,"metrics":metric_plan}),
     );
     Ok(())
 }

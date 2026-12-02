@@ -42,3 +42,20 @@ tblgen check projects/P
 | `{"opaque":"平台表达式","dataType":"N","length":18,"decimal":2}` | 显式提供结果元数据，也可声明 predicate。explain 将表达式标为 opaque，列依赖与值语义无法完全推导；仍执行后端词法和已知引用检查 |
 
 表达式 JSON 对象封闭，拼错操作、参数个数或类型都会定位到作者路径。SQL 三值语义下，普通比较遇 NULL 得到未知，显式空值测试使用 IS NULL / IS NOT NULL。引擎行为独立验收。
+
+## 单表步骤
+
+filter 接受 predicate，保留作者写下的执行阶段。select 的 columns 数组指定新顺序；exclude 保留剩余列原顺序。重复引用、未知列或空结果投影报错。每个步骤对应当前作用域的 typed Select；引用的是改名后的字段。
+
+aggregate 的 groupBy 必须显式给出；空数组表示全局聚合。metrics 的每项指定 fn、column 和结果 name，可选 dbfield。SUM 接受数值列，COUNT(column) 计非空值；不隐式去重。分组结果仅暴露分组键与指标，且保留声明顺序。组键改为维度，指标改为度量。SUM 的保存精度沿用 N 输入，I 输入使用 N(19,0)；实际累加范围、引擎溢出需按数据另验。COUNT 使用 I。参考语义为无分组时即使空输入也有一行（SUM 为 NULL，COUNT 为 0），有分组时空输入无行。运行 `python3 scripts/test_author_rows.py` 可在 SQLite 核对合成输入的行多重性、NULL、零和空输入。
+
+用 `tblgen author schema` 查询版本化 JSON Schema；作用域、绑定、类型和安全扩容由 compile 检查。完整合成配方在 examples/orders.author.json。下列命令在仓库根目录运行：
+
+```sh
+mkdir -p demo
+tblgen new ods --table orders --source-table orders --source-datasource db --extract false \
+  --fields '订单号=id:I,门店=store:C:40,金额=amt:N:14.2:m,备注=note:C:120' -o demo/orders.tbl
+tblgen author explain examples/orders.author.json --model-path demo/total.tbl
+tblgen author gen examples/orders.author.json -o demo/total.tbl
+tblgen check demo/total.tbl
+```

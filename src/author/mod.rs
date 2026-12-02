@@ -1,6 +1,7 @@
 //! Versioned author front end. Only resolve performs I/O.
 mod contract;
 mod expression;
+pub mod schema;
 mod steps;
 mod unpivot;
 pub use expression::{bind_expr, BoundExpr, Expr, OPERATORS};

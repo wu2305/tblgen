@@ -76,6 +76,7 @@ def main(argv):
     skill_md = SKILL_DIR / 'SKILL.md'
     run_py = SKILL_DIR / 'run.py'
     examples = [ROOT / 'examples' / f'{n}.spec.json' for n in EXAMPLES]
+    examples.append(ROOT / 'examples' / 'orders.author.json')
     for p in (skill_md, run_py, *examples):
         if not p.is_file():
             print(f'missing skill file: {p}', file=sys.stderr)

@@ -5,6 +5,15 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    if mode == "schema" && args.is_empty() {
+        return match write_out(None, &tblgen::author::schema::document()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if !matches!(mode.as_str(), "resolve" | "spec" | "gen" | "explain") {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
