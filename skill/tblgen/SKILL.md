@@ -25,7 +25,9 @@ description: 离线生成、校验、反解和维护 SuccBI 的 .tbl 加工模�
 
 ### 从上游模型按固定合同生成
 
-1. 运行 `author resolve <作者文件> --model-path <最终路径>` 查看 sources 各角色的上游逻辑名与类型。作者文件顶层使用 authorVersion:1、sources、from、steps、output，可写 properties。
+以下命令使用已安装的二进制 `tblgen`。技能包启动器使用 `python3 "$RUN" author ...`。例如 `tblgen author gen model.author.json -o projects/P/data/tables/dwd/result.tbl`，再执行 `tblgen check projects/P/data/tables/dwd/result.tbl`。
+
+1. 运行 `tblgen author resolve <作者文件> --model-path <最终路径>` 查看 sources 各角色的上游逻辑名与类型。作者文件顶层使用 authorVersion:1、sources、from、steps、output，可写 properties。sources 是角色名到引用路径的对象，例如 `{"orders":"../ods/orders.tbl"}`。相对源路径以最终模型所在目录为起点。from 是起始角色的字符串，例如 `"orders"`。
 2. 复制包内 examples/orders.author.json 的结构。仅写增量步骤，按业务要求选择 filter、derive、rename、select、exclude、aggregate。列引用使用完整逻辑名或 {role,name}。COUNT 明确计哪列，SUM 明确求和哪列。typed NULL 用 {"literal":null,"dataType":"N"}。
 3. output 数组逐项声明 name/dbfield/dataType/isDimension，N 指定 length/decimal、C 指定 length。source 映射到可见列，同名可省。N→I 的 cast 需要 policy:"exact-i32-or-null"，小数和越界置 NULL；须确认与业务约定一致。
 4. `author schema` 查询完整语法，`author explain` 核对阶段、ID 和依赖，`author spec` 可导出中间规格。以上命令（除 schema）用 --model-path 指向最终目标。执行 `author gen 作者文件 -o 最终.tbl` 和 `check 项目`。遇到 author.precision 或 author.conversion 应核对源类型和业务转换策略；author.field.missing 应核对来源、改名和当前投影。行结果通过独立数据或引擎验证。
