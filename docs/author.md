@@ -17,6 +17,8 @@
 
 `output` 数组固定投影与字段顺序。每项明确逻辑名、物理名、平台类型与角色，`source` 缺省绑定同名可见列。字符串是完整逻辑名，遵循平台大小写折叠。N 需要精度与小数位，C 需要长度（-1 代表不限长）。数值扩容同时检查整数位、小数位。收窄和跨类型不能通过修改合同完成。日期长度作为保存元数据处理。输出省略的整数长度等可选元数据按合同保持省略。角色只影响维度/度量分区。编译会同时对比 wire 的 Output 与顶层分区。
 
+仅调整字段数组不能证明引擎查询按该顺序返回。编译器会用 typed AddField／RemoveField 固定无法证明顺序的输出后缀，并为同源的多个别名生成独立操作数。`explain` 的 `outputInputs.copies` 保留这些副本的源列身份。离线的元数据核对和顺序回归分别检验合同与生成步骤；实际引擎验收还须比较预览响应原始 `columns` 的顺序，不能用客户端重排后的结果代替。当前验收边界见[接续验证记录](author-checkpoint-validation.md)。
+
 ```sh
 tblgen author resolve model.author.json --model-path projects/P/data/tables/target.tbl
 tblgen author explain model.author.json --model-path projects/P/data/tables/target.tbl
@@ -30,6 +32,8 @@ tblgen check projects/P
 ## 表达式和列作用域
 
 `steps` 自左向右绑定。rename 的格式为 `{"op":"rename","column":"原列","to":"新列"}`，保留列身份并移除旧名字。derive 的格式为 `{"op":"derive","name":"新列","expr":{"col":"原列"},"isDimension":true}`。可选 dbfield 设置中间物理名。默认不允许重名；显式 replace:true 可覆盖已有列，表达式在覆盖前绑定，新列取得新 ID 并保留在原位置。来源字段 ID 含角色与源名字；同表不同角色的 ID 独立。explain 列出作者步骤、当前逻辑名、wire 名、类型及直接依赖。
+
+derive 的结果属于当前加工作用域，包括 replace:true 的结果。后续步骤或 output 用新列名字符串引用，例如 `"source":"新列"`；不能给它附上原输入的 role。`{"role":"orders","name":"新列"}` 只会查找 orders 角色中实际存在的列，不会自动指向派生列。
 
 | 表达式 | 规则 |
 | --- | --- |
@@ -97,3 +101,7 @@ tblgen check demo/total.tbl
 `sourceGrain` 与 `metrics.column` 对应起始源列。`targetGrain` 使用最终输出名。`declared` 表示业务声明，`databaseConstraint` 另需约束的 `reference`，`dataCheck` 需检查的 `scope`、`reference` 及结果 `unique` 或 `duplicates`。编译器展示所给证据及其范围，不查询数据库。explain 按阶段列出键 ID、依据和失效原因。关联声明的基数需要按完整键在数据上核实，LEFT JOIN 的可空目标键有单独诊断。
 
 明确的 SUM 接受 additive 口径；对未知口径报告警告，对 weighted、ratio、snapshot 或 cumulative 原指标报告冲突。加权比率可分别聚合分子和分母，再用显式表达式计算并约定零分母行为。需要人工提供跨日累计的取数规则。
+
+纯列复制 `derive.expr={"col":...}`、改名及透明 unpivot 映射保留已有指标约束。复制、覆盖或宽转长产生新列 ID，不会把累计值等已知限制变为未知。unpivot 混合多个来源时，任一已知不可 SUM 的来源仍会触发冲突；只有所有映射值都有已知 additive 依据时才消除未知口径告警。算术、cast 和 opaque 表达式不据单一依赖推定业务类别，后续 SUM 仍需要说明口径。
+
+`explain.properties.metrics` 是原始声明；`metricOrigins` 的 `sourceIds` 和 `allValuesClassified` 展示约束来源及覆盖情况。此分析不会查询实际数据，也不根据后续 Filter 猜测某个映射分支必然不可达。

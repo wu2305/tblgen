@@ -1,5 +1,12 @@
 # 作者接口验收记录
 
+## 2026-12-03 接续提示
+
+后续工作已按 [issue #50](https://cnb.cool/wu2305/tblgen/-/issues/50) 转到既有
+`devin/author-etl-checkpoint-20261203` 分支。下面的起步及早期节点记录属于历史证据；
+本轮修复、242 项 Rust 回归、两项干净小模型交付、酒店合成行值复验及外部阻塞，见
+[接续验证记录](author-checkpoint-validation.md)。当前真实引擎复验和远端推送仍未完成，不能沿用旧 PR 的状态认定 N7 已关闭。
+
 ## 基线与恢复
 
 2026-12-03 从 CNB clone 后执行 `git fetch origin main`，实际 SHA 为
