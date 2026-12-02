@@ -65,7 +65,9 @@ def query(nodes, key="default"):
                 assert f["aggType"] in ("SUM", "COUNT")
                 operand = f["aggType"] + "(" + operand + ")"
             values.append(operand + " AS " + ident(f["name"]))
-        groups = node.get("groupFields", [])
+        # The engine only groups projected group keys. The author global
+        # marker selects aggregate mode but is absent from the projection.
+        groups = [k for k in node.get("groupFields", []) if any(f["name"] == k for f in fields)]
         suffix = (" GROUP BY " + ", ".join(map(ident, groups))) if groups else ""
     else:
         raise AssertionError(node["type"])

@@ -242,10 +242,66 @@ fn project(plan: &mut Plan, s: &Value, path: &str, op: &str) -> Result<()> {
     Ok(())
 }
 
+/// The platform aggregates by *input query field*. Give each metric its own
+/// field so COUNT(x), SUM(x), and grouping by x can coexist. For global
+/// aggregation a non-projected marker switches the contributor to aggregate
+/// mode; projecting it would generate GROUP BY and lose the empty-input row.
+fn aggregate_inputs(
+    plan: &mut Plan,
+    metrics: &[Value],
+    groups: &mut Vec<String>,
+    path: &str,
+) -> Result<Vec<String>> {
+    let key = plan.next_key();
+    let mut reserved = std::collections::HashSet::new();
+    for f in plan.scope.0.iter().map(|c| &c.field).chain(metrics.iter()) {
+        for k in ["name", "dbfield"] {
+            if let Some(v) = f[k].as_str() {
+                reserved.insert(v.to_uppercase());
+            }
+        }
+    }
+    let mut fresh = |tag: &str| {
+        let mut n = format!("author_{key}_{tag}");
+        while !reserved.insert(n.to_uppercase()) {
+            n.push('_')
+        }
+        n
+    };
+    let mut steps = Vec::new();
+    let mut operands = Vec::new();
+    for (i, m) in metrics.iter().enumerate() {
+        let input = plan
+            .scope
+            .bind(&m["column"], &format!("{path}/metrics/{i}/column"))?;
+        let name = fresh(&format!("operand{i}"));
+        let mut f = input.field.clone();
+        f["name"] = json!(name);
+        f["dbfield"] = json!(name);
+        f["exp"] = json!(format!("[{}]", input.name().replace(']', "]]")));
+        steps.push(json!({"type":"AddField","fields":[name],"addField":f}));
+        operands.push(name);
+    }
+    let mut marker = None;
+    if groups.is_empty() {
+        let name = fresh("global");
+        steps.push(json!({"type":"AddField","fields":[name],"addField":{"name":name,"dbfield":name,"dataType":"I","isDimension":true,"exp":"1"}}));
+        groups.push(name.clone());
+        marker = Some(name);
+    }
+    let node = plan.select_node(steps);
+    plan.push(
+        node,
+        path,
+        json!({"op":"aggregateInputs","metricOperands":operands,"globalMarker":marker}),
+    );
+    Ok(operands)
+}
+
 fn aggregate(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
     keys(s, path, &["op", "groupBy", "metrics"])?;
     let mut columns = bound_list(&plan.scope, &s["groupBy"], &ptr_push(path, "groupBy"))?;
-    let groups: Vec<_> = columns.iter().map(|c| c.name().to_owned()).collect();
+    let mut groups: Vec<_> = columns.iter().map(|c| c.name().to_owned()).collect();
     let group_ids: Vec<_> = columns.iter().map(|c| c.id.clone()).collect();
     let mut fields = vec![];
     for c in &mut columns {
@@ -262,6 +318,7 @@ fn aggregate(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
             "aggregate requires explicit metrics",
         ));
     }
+    let operands = aggregate_inputs(plan, metrics, &mut groups, path)?;
     let mut metric_plan = vec![];
     let key = plan.next_key();
     for (i, m) in metrics.iter().enumerate() {
@@ -332,7 +389,7 @@ fn aggregate(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
             dependencies: vec![input.id.clone()],
         });
         f["aggType"] = json!(function);
-        f["inputField"] = json!(input.name());
+        f["inputField"] = json!(operands[i]);
         fields.push(f);
         metric_plan.push(json!({"id":id,"fn":function,"inputId":input.id}));
     }
