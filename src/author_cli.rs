@@ -73,10 +73,14 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         Ok(s) => s,
         Err(d) => return fail(d),
     };
+    let catalog = match tblgen::author::resolve_catalog(&doc, Path::new(file)) {
+        Ok(v) => v,
+        Err(d) => return fail(d),
+    };
     let value = if mode == "resolve" {
         snap.manifest()
     } else {
-        let compiled = match tblgen::author::compile(&doc, &snap) {
+        let compiled = match tblgen::author::compile_with_catalog(&doc, &snap, &catalog) {
             Ok(v) => v,
             Err(d) => return fail(d),
         };

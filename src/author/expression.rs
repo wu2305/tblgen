@@ -64,8 +64,11 @@ impl BoundExpr {
         }
     }
     pub fn render(&self) -> String {
+        self.render_with(&|_, name| format!("[{}]", name.replace(']', "]]")))
+    }
+    pub(super) fn render_with(&self, column: &impl Fn(&str, &str) -> String) -> String {
         match &self.expr {
-            Expr::Column { name, .. } => format!("[{}]", name.replace(']', "]]")),
+            Expr::Column { id, name } => column(id, name),
             Expr::Literal(Value::String(s)) => {
                 format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
             }
@@ -75,11 +78,11 @@ impl BoundExpr {
             Expr::Opaque(s) if s.contains("//") => format!("({s}\n)"),
             Expr::Opaque(s) => format!("({s})"),
             Expr::ExactI32(arg) => {
-                let x = arg.render();
+                let x = arg.render_with(column);
                 format!("(CASE WHEN ({x} >= -2147483648 AND {x} <= 2147483647 AND FLOOR({x}) = {x}) THEN TOINT({x}) ELSE NULL END)")
             }
             Expr::Call(op, args) => {
-                let a = args[0].render();
+                let a = args[0].render_with(column);
                 match op.as_str() {
                     "isNull" => format!("({a} IS NULL)"),
                     "isNotNull" => format!("({a} IS NOT NULL)"),
@@ -99,7 +102,7 @@ impl BoundExpr {
                             "or" => "OR",
                             _ => unreachable!(),
                         };
-                        format!("({a} {sym} {})", args[1].render())
+                        format!("({a} {sym} {})", args[1].render_with(column))
                     }
                 }
             }

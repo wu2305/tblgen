@@ -30,6 +30,8 @@ description: 离线生成、校验、反解和维护 SuccBI 的 .tbl 加工模�
 3. output 数组逐项声明 name/dbfield/dataType/isDimension，N 指定 length/decimal、C 指定 length。source 映射到可见列，同名可省。N→I 的 cast 需要 policy:"exact-i32-or-null"，小数和越界置 NULL；须确认与业务约定一致。
 4. `author schema` 查询完整语法，`author explain` 核对阶段、ID 和依赖，`author spec` 可导出中间规格。以上命令（除 schema）用 --model-path 指向最终目标。执行 `author gen 作者文件 -o 最终.tbl` 和 `check 项目`。遇到 author.precision 或 author.conversion 应核对源类型和业务转换策略；author.field.missing 应核对来源、改名和当前投影。行结果通过独立数据或引擎验证。
 
+多表请参考包内 examples/trading.author.json 与 examples/trading.relations.json。catalog 的每条关系写明 name/from/to/joinType 以及所有 keys；同一 catalog 可供多个作者文件引用，外部路径相对作者文件。步骤用 {"op":"relate","path":["buyer","region"]} 展开，字段用 {role:"buyer.region",name:"name"}。涉及未匹配行时明确 LeftJoin。ON 条件用 left/right 角色；后置 filter 在 Join 后执行。用 explain 核对键数、每端 ID 和声明来源，再用数据检查基数、NULL 与重复行。
+
 ### 开工的五项信息
 
 先从现有模型、源字段声明、仓库约定和用户要求读取；已有依据时不重复提问。
