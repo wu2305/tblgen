@@ -165,16 +165,17 @@ fn filter(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
         ));
     }
     let deps = expr.dependencies();
-    // The typed Filter step requires UI operands even for a constant predicate.
-    let operands: Vec<_> = plan
+    // Filter is a row predicate. The platform dispatches the step once per
+    // operand; keep the expression's full dependencies in explain only.
+    let anchor = plan
         .scope
         .0
         .iter()
-        .filter(|c| deps.is_empty() || expr.opaque() || deps.contains(&c.id))
-        .map(Column::name)
-        .collect();
+        .find(|c| deps.contains(&c.id))
+        .or_else(|| plan.scope.0.first())
+        .ok_or_else(|| error(path, "empty", "filter requires a visible column"))?;
     let node = plan.select_node(vec![
-        json!({"type":"Filter","fields":operands,"filter":expr.render()}),
+        json!({"type":"Filter","fields":[anchor.name()],"filter":expr.render()}),
     ]);
     plan.push(node, path, json!({"op":"filter","expr":expr.explain()}));
     Ok(())

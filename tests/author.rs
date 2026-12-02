@@ -435,3 +435,26 @@ fn opaque_line_comments_end_before_generated_delimiters() {
         "(NOT ([行] = 1 OR [行] = 2 // allowed\n))"
     );
 }
+
+#[test]
+fn row_predicate_has_one_execution_operand_even_when_dependencies_are_unknown() {
+    let mut d = doc();
+    d["steps"] = json!([
+        {"op":"filter","expr":{"opaque":"RAND() > 0.5","dataType":"predicate"}},
+        {"op":"filter","expr":{"op":"lt","args":[{"col":"行"},{"col":"金额.a=1"}]}}
+    ]);
+    let c = compile(&d, &snapshot()).unwrap();
+    for node in ["s1", "s2"] {
+        assert_eq!(
+            c.wire["dataFlow"]["nodes"][node]["steps"][0]["fields"],
+            json!(["行"])
+        );
+    }
+    assert_eq!(
+        c.explain["stages"][2]["operation"]["expr"]["dependencies"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
