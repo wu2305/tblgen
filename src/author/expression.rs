@@ -71,6 +71,8 @@ impl BoundExpr {
             }
             Expr::Literal(v) if v.is_null() => "NULL".into(),
             Expr::Literal(v) => v.to_string(),
+            // A platform // comment can run to EOF and swallow the generated delimiter.
+            Expr::Opaque(s) if s.contains("//") => format!("({s}\n)"),
             Expr::Opaque(s) => format!("({s})"),
             Expr::ExactI32(arg) => {
                 let x = arg.render();
