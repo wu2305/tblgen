@@ -209,6 +209,7 @@ pub(super) fn check_extract_dbfields(diags: &mut Vec<Diag>, tbl: &Value) {
         return;
     }
     let mut physical: HashMap<String, String> = HashMap::new();
+    let mut loaded_names: HashSet<String> = HashSet::new();
     for key in ["dimensions", "measures"] {
         let Some(arr) = tbl.get(key).and_then(Value::as_array) else {
             continue;
@@ -218,7 +219,10 @@ pub(super) fn check_extract_dbfields(diags: &mut Vec<Diag>, tbl: &Value) {
             let mut entries = Vec::new();
             collect_dbfield_entries(item, &format!("/{}/{}", key, i), &mut entries);
             for (path, name, dbfield, extractable, hidden) in entries {
-                if hidden || !extractable {
+                // DwTableLoader#loadField skips duplicate field names before
+                // they can become physical columns; only the first loaded
+                // logical name can collide by dbfield.
+                if hidden || !extractable || !loaded_names.insert(name.to_uppercase()) {
                     continue;
                 }
                 let physical_name = dbfield.to_uppercase();
@@ -253,19 +257,30 @@ fn collect_dbfield_entries(
         }
         Value::Object(o) => {
             if looks_like_field(o) {
-                if let (Some(name), Some(dbfield)) = (
-                    o.get("name").and_then(Value::as_str),
-                    o.get("dbfield").and_then(Value::as_str),
-                ) {
-                    if !dbfield.trim().is_empty() {
-                        out.push((
-                            path.to_string(),
-                            name.to_string(),
-                            dbfield.to_string(),
-                            o.get("extractable").and_then(Value::as_bool) != Some(false),
-                            o.get("hidden").and_then(Value::as_bool) == Some(true),
-                        ));
-                    }
+                if let Some(name) = o.get("name").and_then(Value::as_str) {
+                    // Loader fallback: a blank dbfield becomes the field name.
+                    let effective_dbfield = o
+                        .get("dbfield")
+                        .and_then(Value::as_str)
+                        .filter(|v| !v.trim().is_empty())
+                        .unwrap_or(name);
+                    let virtual_field = o
+                        .get("exp")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| !v.trim().is_empty());
+                    // Physical fields default extractable=true, virtual fields
+                    // default false unless explicitly enabled.
+                    let extractable = o
+                        .get("extractable")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(!virtual_field);
+                    out.push((
+                        path.to_string(),
+                        name.to_string(),
+                        effective_dbfield.to_string(),
+                        extractable,
+                        o.get("hidden").and_then(Value::as_bool) == Some(true),
+                    ));
                 }
             }
             for k in PARTITION_CONTAINERS {

@@ -2413,12 +2413,10 @@ fn hidden_duplicate_is_warning_unless_java_query_compilation_can_collide() {
 #[test]
 fn skipped_addfield_becomes_error_when_surviving_field_is_later_removed() {
     let fields = json!([
-        {"name":"ID","dataType":"C","isDimension":true},
         {"name":"ID","dataType":"N","isDimension":false,"exp":"tonum([ID])","dbfield":"ID_N"}
     ]);
-    // The first output field is metadata for the original ID; the second is
-    // what the skipped AddField intended. Distinct dbfield values keep this
-    // fixture focused on the step/output lifecycle rather than physical collisions.
+    // The final declaration is the calculated field the skipped AddField
+    // intended; the original upstream field does not need a second declaration.
     let steps = json!([
         {"type":"AddField","fields":["ID"],"addField":{"name":"ID","dataType":"N","isDimension":false,"exp":"tonum([ID])"}},
         {"type":"RemoveField","fields":["ID"]}
@@ -2462,4 +2460,28 @@ fn extract_dbfield_collision_is_warning_but_hidden_or_nonextractable_entries_do_
     assert_eq!(hits.len(), 1, "{ds:?}");
     assert!(hits[0].path.starts_with("/dimensions/1/dbfield"), "{:?}", hits[0]);
     assert!(hits[0].message.contains("项目A") && hits[0].message.contains("项目B"));
+
+    // Loader semantics narrowed by adversarial review: virtual fields are not
+    // extractable by default, a blank dbfield falls back to the field name,
+    // and duplicate logical names are skipped before physical creation.
+    let mut v = tbl.clone();
+    v["dimensions"] = json!([
+        {"name":"计算A","dbfield":"CALC","dataType":"N","exp":"1"},
+        {"name":"计算B","dbfield":"CALC","dataType":"N","exp":"2"},
+        {"name":"重复","dbfield":"SAME","dataType":"C","isDimension":true},
+        {"name":"重复","dbfield":"SAME","dataType":"C","isDimension":true}
+    ]);
+    assert!(!check(&v).iter().any(|d| d.rule == "warn.extract.dbfield.collision"), "{:?}", check(&v));
+    v["dimensions"][0]["extractable"] = json!(true);
+    v["dimensions"][1]["extractable"] = json!(true);
+    let ds = check(&v);
+    assert_eq!(ds.iter().filter(|d| d.rule == "warn.extract.dbfield.collision").count(), 1, "{ds:?}");
+
+    let mut w = tbl.clone();
+    w["dimensions"] = json!([
+        {"name":"物理","dbfield":"X","dataType":"C","isDimension":true},
+        {"name":"X","dataType":"C","isDimension":true}
+    ]);
+    let ds = check(&w);
+    assert_eq!(ds.iter().filter(|d| d.rule == "warn.extract.dbfield.collision").count(), 1, "{ds:?}");
 }
