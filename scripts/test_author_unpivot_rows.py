@@ -43,6 +43,44 @@ def expected_cast(value):
     return int(value)
 
 
+def check_derived_strings(work, fields, rows):
+    # Unlike parameterized ColToRow literals, derive emits platform expression
+    # text. Verify the actual compiled wire, including quotes inside a column
+    # name and a literal backslash followed by an otherwise unknown escape.
+    samples = ["A\\B", "O'Reilly", "[x] 'quoted' \"double\" \\ tail", r"A\q"]
+    names = [f"text]{i}'\"" for i in range(len(samples))]
+    steps = [dict(op="derive", name=name, expr={"literal": value, "dataType": "C"},
+                  isDimension=True) for name, value in zip(names, samples)]
+    output = [fields[0], *[dict(field(f"text{i}", "C", length=128), source=name)
+                           for i, name in enumerate(names)]]
+    doc = dict(authorVersion=1, sources={"stations": "stations.tbl"}, **{"from": "stations"},
+               steps=steps, output=output)
+    wire = compile_doc(work, doc)
+    oracle = WireRows(wire, {"stations": (fields, rows)})
+    columns, actual = oracle.result()
+    oracle.close()
+    assert columns == ["station", *[f"text{i}" for i in range(len(samples))]]
+    assert Counter(actual) == Counter((r["station"], *samples) for r in rows), actual
+    # Opaque syntax can be accepted by the platform lexer but has no proven
+    # SQLite string meaning. Do not guess how such escapes should be decoded.
+    for unknown in (r"'bad\q'", '"double quoted"', "'sql''quoted'"):
+        opaque = copy.deepcopy(doc)
+        opaque["steps"] = [dict(op="derive", name="unknown", isDimension=True,
+                                expr={"opaque": unknown, "dataType": "C", "length": 32})]
+        opaque["output"] = [field("unknown", "C", length=32)]
+        wire = compile_doc(work, opaque)
+        oracle = WireRows(wire, {"stations": (fields, rows)})
+        try:
+            oracle.result()
+        except AssertionError as error:
+            assert "unsupported" in str(error), str(error)
+        else:
+            raise AssertionError("unproven string syntax was silently accepted")
+        finally:
+            oracle.close()
+    return len(samples)
+
+
 def main():
     key = field("station")
     reading = field("reading]raw", "N", length=14, decimal=2)
@@ -86,6 +124,7 @@ def main():
             assert columns == ["station", "sensor", "quantity", "amount"]
             assert Counter(actual) == Counter(expected), (actual, expected)
             summary["keep" if policy == "keep" else "drop_all_null"] = len(actual)
+        summary["derived_string_cases"] = check_derived_strings(work, [key, reading, price], rows)
         bad = copy.deepcopy(source)
         bad["measures"][0].update(dataType="C", length=30)
         del bad["measures"][0]["decimal"]
@@ -93,7 +132,8 @@ def main():
         errors = compile_doc(work, doc, success=False)
         assert any(e["path"].startswith("/steps/0/rows/0/1") for e in errors), errors
     print("SQLite unpivot reference passed: " + json.dumps(summary)
-          + "; duplicate rows/mappings, zero, NULL, i32 bounds, fractions and text schema rejection")
+          + "; duplicate rows/mappings, zero, NULL, i32 bounds, fractions, text schema rejection,"
+          + " compiled string escapes and unsupported opaque string rejection")
 
 
 if __name__ == "__main__":

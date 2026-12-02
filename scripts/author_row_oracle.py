@@ -18,25 +18,41 @@ def ident(name):
 
 
 def expression(text):
-    """Translate bracket identifiers, including escaped ], outside strings."""
+    """Translate known platform literals and bracket identifiers for SQLite.
+
+    Typed author strings escape apostrophes and backslashes with a backslash.
+    SQLite instead doubles apostrophes and treats backslashes literally. Other
+    escape/quotation conventions are intentionally outside this row oracle.
+    """
     out = []
     i = 0
     while i < len(text):
         ch = text[i]
-        if ch in "'\"":
-            start, quote = i, ch
+        if ch == "'":
             i += 1
+            value = []
             while i < len(text):
-                if text[i] == quote:
+                if text[i] == "\\":
+                    if i + 1 >= len(text) or text[i + 1] not in ("\\", "'"):
+                        raise AssertionError("unsupported expression string escape")
+                    value.append(text[i + 1])
+                    i += 2
+                elif text[i] == "'":
                     i += 1
-                    if i < len(text) and text[i] == quote:
-                        i += 1
-                        continue
+                    if i < len(text) and text[i] == "'":
+                        raise AssertionError("unsupported adjacent expression strings")
                     break
-                i += 1
+                else:
+                    value.append(text[i])
+                    i += 1
             else:
                 raise AssertionError("unclosed expression string")
-            out.append(text[start:i])
+            literal = "".join(value)
+            if "\x00" in literal:
+                raise AssertionError("unsupported NUL in expression string")
+            out.append("'" + literal.replace("'", "''") + "'")
+        elif ch == '"':
+            raise AssertionError("unsupported double-quoted expression string")
         elif ch == "[":
             i += 1
             name = []
