@@ -257,7 +257,11 @@ fn collect_dbfield_entries(
         }
         Value::Object(o) => {
             if looks_like_field(o) {
-                if let Some(name) = o.get("name").and_then(Value::as_str) {
+                if let Some(name) = o
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.trim().is_empty())
+                {
                     // Loader fallback: a blank dbfield becomes the field name.
                     let effective_dbfield = o
                         .get("dbfield")
@@ -283,9 +287,12 @@ fn collect_dbfield_entries(
                     ));
                 }
             }
-            for k in PARTITION_CONTAINERS {
-                if let Some(child) = o.get(k) {
-                    collect_dbfield_entries(child, &format!("{}/{}", path, ptr_escape(k)), out);
+            // Loader-proven physical-field nesting is a folder's `children`.
+            // Hierarchy payloads have type-specific semantics; do not treat
+            // arbitrary nested keys as output fields and invent collisions.
+            if o.get("isFolder").and_then(Value::as_bool) == Some(true) {
+                if let Some(child) = o.get("children") {
+                    collect_dbfield_entries(child, &format!("{}/children", path), out);
                 }
             }
         }

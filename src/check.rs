@@ -2225,7 +2225,7 @@ fn check_select_steps(
                 let d = &mut diags[*diag_index];
                 d.rule = "field.mismatch".to_string();
                 d.message = format!(
-                    "step AddField {:?} was skipped because the name already existed, and the surviving field was later removed; the declared calculated output is absent",
+                    "step AddField {:?} was skipped because the name already existed, and that name is absent from the final provable projection; the declared calculated output is missing",
                     nm
                 );
             }
