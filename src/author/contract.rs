@@ -218,6 +218,78 @@ pub(super) fn output(
     Ok((node, top, bindings))
 }
 
+/// SuccBI resolves Output aliases in the predecessor's namespace. A renamed
+/// output must not shadow an unrelated input, even when that input is omitted.
+pub(super) fn isolate_output_aliases(plan: &mut Plan, node: &mut Value, bindings: &[Value]) {
+    let aliases: BTreeMap<_, _> = bindings
+        .iter()
+        .map(|b| {
+            (
+                b["name"].as_str().unwrap().to_uppercase(),
+                b["columnId"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let shadows = |c: &Column| {
+        aliases
+            .get(&c.name().to_uppercase())
+            .is_some_and(|id| *id != c.id)
+    };
+    if !plan.scope.0.iter().any(shadows) {
+        return;
+    }
+
+    let selected: HashSet<_> = aliases.values().copied().collect();
+    let mut steps = vec![];
+    let unused: Vec<_> = plan
+        .scope
+        .0
+        .iter()
+        .filter(|c| !selected.contains(c.id.as_str()))
+        .map(Column::name)
+        .collect();
+    if !unused.is_empty() {
+        steps.push(json!({"type":"RemoveField","fields":unused}));
+    }
+    plan.scope.0.retain(|c| selected.contains(c.id.as_str()));
+    let mut used: HashSet<_> = plan
+        .scope
+        .0
+        .iter()
+        .map(|c| c.name().to_uppercase())
+        .chain(aliases.keys().cloned())
+        .collect();
+    for (i, col) in plan
+        .scope
+        .0
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, c)| shadows(c))
+    {
+        let mut internal = format!("author_output_{i}");
+        while !used.insert(internal.to_uppercase()) {
+            internal.push('_');
+        }
+        steps.push(json!({"type":"Refactor","fields":[col.name()],"refactor":{"rename":internal}}));
+        col.field["name"] = json!(internal);
+        for (f, b) in node["fields"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(bindings)
+        {
+            if b["columnId"] == col.id {
+                f["inputField"] = json!(internal);
+            }
+        }
+    }
+    let key = plan.next_key();
+    let fields: Vec<_> = plan.scope.0.iter().map(|c| &c.field).collect();
+    let select = json!({"type":"Select","key":key,"alias":key,"steps":steps,"fields":fields,"inputs":[plan.head]});
+    plan.push(select, "/output", json!({"op":"outputInputs"}));
+    node["inputs"] = json!([key]);
+}
+
 fn compare(f: &Value, w: &Value, path: &str) -> Result<()> {
     for &k in META {
         if f.get(k) != w.get(k) {

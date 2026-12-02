@@ -181,7 +181,9 @@ pub fn compile_with_catalog(
             }
         }
     }
-    let (node, top_hints, bindings) = contract::output(&doc["output"], &plan.scope, &plan.head)?;
+    let (mut node, top_hints, bindings) =
+        contract::output(&doc["output"], &plan.scope, &plan.head)?;
+    contract::isolate_output_aliases(&mut plan, &mut node, &bindings);
     let output_index = plan.nodes.len();
     plan.nodes.push(node);
     plan.paths.push("/output".into());
