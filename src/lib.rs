@@ -1,5 +1,6 @@
 //! tblgen — offline `.tbl` <-> spec-format v1 converter.
 
+pub mod author;
 pub mod check;
 pub mod decompile;
 pub mod expr;
