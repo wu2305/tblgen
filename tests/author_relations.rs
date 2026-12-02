@@ -32,6 +32,44 @@ fn fail(doc: &Value, s: &Snapshot, rule: &str, path: &str) {
     assert_eq!(d.rule, rule, "{d:?}");
     assert_eq!(d.path, path, "{d:?}");
 }
+
+#[test]
+fn left_join_preserves_conditional_grain_and_only_nullable_aggregates_warn() {
+    let (mut doc, snapshot) = fixture();
+    let trade_id = json!({"role":"trades","name":"id"});
+    let buyer_id = json!({"role":"buyer","name":"id"});
+    doc["steps"] = json!([{"op":"relate","path":["buyer"]}]);
+    doc["output"] = json!([doc["output"][0]]);
+    doc["contracts"] = json!({
+        "sourceGrain":{"columns":["id"],"evidence":{"kind":"declared"}},
+        "targetGrain":["trade"]
+    });
+    let joined = compile(&doc, &snapshot).unwrap();
+    let key = &joined.explain["properties"]["outputGrain"];
+    assert_eq!(key["keyIds"], json!(["source/trades/id"]));
+    assert_eq!(key["evidence"][1]["verified"], false);
+
+    doc["steps"].as_array_mut().unwrap().push(json!({
+        "op":"aggregate","groupBy":[trade_id],"metrics":[
+            {"fn":"SUM","column":buyer_id,"name":"sum_ids"},
+            {"fn":"COUNT","column":buyer_id,"name":"matched"}
+        ]
+    }));
+    doc["output"] = json!([
+        doc["output"][0],
+        {"name":"sum_ids","dbfield":"s","dataType":"N","length":19,"decimal":0,"isDimension":false},
+        {"name":"matched","dbfield":"c","dataType":"I","isDimension":false}
+    ]);
+    doc["contracts"]["targetGrain"] = json!(["trade", "sum_ids", "matched"]);
+    let aggregated = compile(&doc, &snapshot).unwrap();
+    let nullable: Vec<_> = aggregated
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "warn.author.nullableKey")
+        .map(|d| d.path.as_str())
+        .collect();
+    assert_eq!(nullable, ["/contracts/targetGrain/1"]);
+}
 #[test]
 fn repeated_prefix_roles_composite_keys_and_lineage() {
     let (d, s) = fixture();
