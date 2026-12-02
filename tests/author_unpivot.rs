@@ -69,3 +69,41 @@ fn invalid_mappings_have_author_paths() {
         assert_eq!(err.path, format!("/steps/0{expected}"));
     }
 }
+
+#[test]
+fn pivot_collision_and_fraction_only_decimal_preserve_contract_and_origin() {
+    let (mut doc, snap) = example();
+    let output = json!({"name":"reading","dbfield":"result","dataType":"N","length":2,"decimal":2,"isDimension":false});
+    doc["output"][2] = output.clone();
+    let pivot = &mut doc["steps"][0];
+    pivot["columns"][1] = output;
+    for (row, v) in [json!(0), Value::Null, json!(0.25)].into_iter().enumerate() {
+        pivot["rows"][row][1] = json!({"literal":v,"dataType":"N"});
+    }
+    let c = compile(&doc, &snap).unwrap();
+    let field = &c.wire["dataFlow"]["nodes"]["default"]["fields"][2];
+    assert_eq!(field["length"], 2);
+    assert_ne!(field["originalField"], "reading");
+    doc["steps"][0]["rows"][0][1]["literal"] = json!(1);
+    assert_eq!(
+        compile(&doc, &snap).err().unwrap().path,
+        "/steps/0/rows/0/1"
+    );
+}
+
+#[test]
+fn pivot_grain_requires_distinct_literal_labels_and_a_visible_key() {
+    let (mut doc, snap) = example();
+    doc["contracts"] = json!({"sourceGrain":{"columns":["station"],"evidence":{"kind":"dataCheck","scope":"batch 2","reference":"unique station check","result":"unique"}},"targetGrain":["station","sensor"]});
+    let compiled = compile(&doc, &snap).unwrap();
+    let grain = &compiled.explain["properties"]["outputGrain"];
+    assert_eq!(grain["keyIds"].as_array().unwrap().len(), 2);
+    assert_eq!(grain["evidence"][0]["scope"], "batch 2");
+    doc["steps"][0]["rows"][1][0]["literal"] = json!("A");
+    let compiled = compile(&doc, &snap).unwrap();
+    assert!(compiled.explain["properties"]["outputGrain"]["keyIds"].is_null());
+    assert!(compiled
+        .diagnostics
+        .iter()
+        .any(|d| d.rule == "warn.author.grain"));
+}
