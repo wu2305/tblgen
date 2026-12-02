@@ -7,6 +7,19 @@
       stages:
         - name: cargo test
           script: cargo test --locked
+        - name: Offline author semantics
+          script: |
+            set -eu
+            if ! command -v python3 >/dev/null 2>&1; then
+              apt-get update
+              apt-get install -y --no-install-recommends python3
+            fi
+            cargo build --locked
+            export TBLGEN="$PWD/target/debug/tblgen"
+            python3 scripts/test_author_rows.py
+            python3 scripts/test_author_relations.py
+            python3 scripts/test_author_unpivot_rows.py
+            python3 scripts/test_author_preview_results.py
 
 "$":
   tag_push:

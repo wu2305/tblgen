@@ -15,8 +15,8 @@ import subprocess
 import sys
 import tempfile
 
-TBLGEN = os.environ["TBLGEN"]
-RUN = os.environ["SUCCSYNC_RUN"]
+TBLGEN = os.environ.get("TBLGEN")
+RUN = os.environ.get("SUCCSYNC_RUN")
 ROOT = Path.cwd()
 NS = ("pg_catalog", "information_schema", "pg_toast")
 
@@ -295,20 +295,36 @@ def run_case(work, defs, name, steps, fields, expected):
             item["sql"] = result["sql"]
             item["sql_matches"] = sql_matches(name, result["sql"])
         else:
-            cols = [f["name"] for f in result["columns"]]
-            item["columns"] = cols
-            if len(cols) != len(fields) or any(f["name"] not in cols for f in fields):
-                item["actual"] = result["rows"]
-                item["matches"] = False
-                continue
-            idx = [cols.index(f["name"]) for f in fields]
-            actual = [tuple(row[i] for i in idx) for row in result["rows"]]
-            item["actual"] = actual
-            item["matches"] = Counter(actual) == Counter(map(tuple, expected))
+            item.update(compare_rows(result, fields, expected))
+    return item
+
+
+def compare_rows(result, fields, expected):
+    """Keep engine order observable; name alignment is diagnostic evidence only."""
+    cols = [f["name"] for f in result["columns"]]
+    wanted = [f["name"] for f in fields]
+    rows = result["rows"]
+    item = {
+        "columns": cols,
+        "expected_columns": wanted,
+        "actual": rows,
+        "column_order_matches": cols == wanted,
+        "values_match_by_name": False,
+        "matches": False,
+    }
+    if (len(set(cols)) != len(cols) or len(cols) != len(wanted)
+            or set(cols) != set(wanted) or any(len(row) != len(cols) for row in rows)):
+        return item
+    idx = [cols.index(name) for name in wanted]
+    aligned = [tuple(row[i] for i in idx) for row in rows]
+    item["values_match_by_name"] = Counter(aligned) == Counter(map(tuple, expected))
+    item["matches"] = item["column_order_matches"] and item["values_match_by_name"]
     return item
 
 
 def main():
+    if not TBLGEN or not RUN:
+        raise SystemExit("Set TBLGEN and SUCCSYNC_RUN to the compiler and configured preview launcher")
     cfg = json.loads((ROOT / "package.json").read_text())
     sync = cfg["syncConfig"]
     if sync["currentDevelopment"]["project"] != "DEV":
