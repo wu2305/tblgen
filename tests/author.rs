@@ -365,9 +365,14 @@ fn select_exclude_filter_and_aggregate_respect_stage_scopes() {
     let nodes = &c.wire["dataFlow"]["nodes"];
     assert_eq!(nodes["s1"]["fields"][0]["name"], "金额.a=1");
     assert_eq!(nodes["s2"]["steps"][0]["filter"], "([行] IS NOT NULL)");
-    assert_eq!(nodes["s3"]["groupFields"], json!(["行"]));
-    assert_eq!(nodes["s3"]["fields"][2]["aggType"], "COUNT");
-    assert_eq!(nodes["s3"]["fields"][2]["inputField"], "金额.a=1");
+    assert_eq!(nodes["s4"]["groupFields"], json!(["行"]));
+    assert_eq!(nodes["s4"]["fields"][2]["aggType"], "COUNT");
+    assert_eq!(nodes["s4"]["fields"][2]["inputField"], "author_s3_operand1");
+    assert_eq!(nodes["s3"]["steps"][1]["addField"]["exp"], "[金额.a=1]");
+    assert_ne!(
+        nodes["s4"]["fields"][1]["inputField"],
+        nodes["s4"]["fields"][2]["inputField"]
+    );
     for (changed, rule) in [
         (
             json!({"op":"exclude","columns":["行"]}),
@@ -406,8 +411,8 @@ fn select_exclude_filter_and_aggregate_respect_stage_scopes() {
     );
     d["output"].as_array_mut().unwrap().pop();
     assert_eq!(
-        compile(&d, &snapshot()).unwrap().wire["dataFlow"]["nodes"]["s3"]["groupFields"],
-        json!([])
+        compile(&d, &snapshot()).unwrap().wire["dataFlow"]["nodes"]["s4"]["groupFields"],
+        json!(["author_s3_global"])
     );
 }
 
