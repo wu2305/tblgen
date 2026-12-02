@@ -71,7 +71,7 @@ impl BoundExpr {
             }
             Expr::Literal(v) if v.is_null() => "NULL".into(),
             Expr::Literal(v) => v.to_string(),
-            Expr::Opaque(s) => s.clone(),
+            Expr::Opaque(s) => format!("({s})"),
             Expr::ExactI32(arg) => {
                 let x = arg.render();
                 format!("(CASE WHEN ({x} >= -2147483648 AND {x} <= 2147483647 AND FLOOR({x}) = {x}) THEN TOINT({x}) ELSE NULL END)")
