@@ -1,7 +1,14 @@
 """Verify that the read-only engine gate cannot hide ordering or duplicate rows."""
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
-from preview_author_foundation import compare_rows
+from author_row_oracle import WireRows
+from preview_author_foundation import cases, compare_rows, sources, write
 
 
 class PreviewResults(unittest.TestCase):
@@ -37,6 +44,34 @@ class PreviewResults(unittest.TestCase):
     def test_empty_rows_still_require_the_correct_column_order(self):
         self.assertTrue(self.result(["b", "a"], [], [])["matches"])
         self.assertFalse(self.result(["a", "b"], [], [])["matches"])
+
+    def test_order_preview_recipes_compile_and_match_their_synthetic_rows(self):
+        # Offline smoke coverage of the exact author recipes to replay later on
+        # SuccBI. It validates expected values, not actual engine column order.
+        root = Path(__file__).resolve().parents[1]
+        binary = os.environ.get("TBLGEN")
+        command = [binary] if binary else ["cargo", "run", "--quiet", "--locked", "--"]
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            fields, values = sources(work)["rows"]
+            rows = [dict(zip(values, row)) for row in zip(*values.values())]
+            for name, steps, output, expected in cases():
+                if not name.startswith(("order_", "output_")):
+                    continue
+                with self.subTest(case=name):
+                    author = work / (name + ".author.json")
+                    write(author, {"authorVersion": 1, "sources": {"rows": "rows.tbl"},
+                                   "from": "rows", "steps": steps, "output": output})
+                    proc = subprocess.run([*command, "author", "gen", str(author)],
+                                          cwd=root, capture_output=True, text=True)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    oracle = WireRows(json.loads(proc.stdout), {"rows": (fields, rows)})
+                    try:
+                        columns, actual = oracle.result()
+                    finally:
+                        oracle.close()
+                    self.assertEqual(columns, [f["name"] for f in output])
+                    self.assertEqual(Counter(actual), Counter(expected))
 
 
 if __name__ == "__main__":

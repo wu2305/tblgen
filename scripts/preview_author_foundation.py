@@ -199,14 +199,43 @@ def cases():
     yield "on", [dict(rel, on=match("right"))], projection, [(1, 10), (2, None), (3, None)]
     yield "post", [rel, {"op": "filter", "expr": match("lookup")}], projection, [(1, 10)]
 
+    # Raw result.columns must prove these orders; client-side name alignment
+    # would hide the original issue #50 counterexample.
+    yield "order_reverse", [], [out("amt", "N"), out("row_id")], [(40, 1), (40, 2), (None, 3)]
+    yield "output_alias_swap", [], [out("amt", source="row_id"), out("row_id", "N", source="amt")], [
+        (1, 40), (2, 40), (3, None)]
+    yield "output_same_source", [], [out("first", "N", source="amt"), out("amt", "N")], [
+        (40, 40), (40, 40), (None, None)]
+    yield "output_physical_swap", [], [dict(out("row_id"), dbfield="amt"),
+                                        dict(out("amt", "N"), dbfield="row_id")], [
+        (1, 40), (2, 40), (3, None)]
+    yield "order_derive_rename", [
+        {"op": "derive", "name": "copy", "expr": {"col": "row_id"}, "isDimension": True},
+        {"op": "rename", "column": "copy", "to": "later"},
+        {"op": "select", "columns": ["later", "amt"]},
+    ], [out("later"), out("amt", "N")], [(1, 40), (2, 40), (3, None)]
+    yield "order_after_aggregate", [agg], [out("entries"), out("money", "N"), out("known")], [(3, 80, 2)]
+    slot, amount = out("slot", "C"), out("amount", "N")
+    yield "order_after_unpivot", [{
+        "op": "unpivot", "keep": ["row_id"], "columns": [slot, amount],
+        "rows": [[{"literal": "A", "dataType": "C"}, {"col": "amt"}],
+                 [{"literal": "B", "dataType": "C"}, {"literal": None, "dataType": "N"}]],
+        "emptyGroups": "keep",
+    }], [amount, out("row_id"), slot], [
+        (40, 1, "A"), (40, 2, "A"), (None, 3, "A"),
+        (None, 1, "B"), (None, 2, "B"), (None, 3, "B")]
+
 
 def sql_matches(name, sql):
     sql = " ".join(sql.lower().split())
     if "pg_catalog.pg_namespace" not in sql:
         return False
-    if name in ("aggregate", "empty_global", "grouped", "empty_grouped"):
+    if name in ("aggregate", "empty_global", "grouped", "empty_grouped", "order_after_aggregate"):
         grouped = name in ("grouped", "empty_grouped")
         return ("group by" in sql) == grouped and sql.count("count(") == 2 and "sum(" in sql
+    if name.startswith(("order_", "output_")):
+        # The exact projection and values are checked from the raw row response.
+        return True
     if name == "weighted":
         return "sum(" in sql and "/" in sql and "group by" not in sql
     if name == "filter":
