@@ -86,6 +86,8 @@ def main(argv):
     out = dist / f'tblgen-skill-{tag}.zip'
     entries = [
         ('tblgen/SKILL.md', skill_md.read_bytes(), 0o644),
+        ('tblgen/author.md', (ROOT / 'docs' / 'author.md').read_bytes(), 0o644),
+        ('tblgen/unpivot.md', (SKILL_DIR / 'unpivot.md').read_bytes(), 0o644),
         ('tblgen/run.py', run_py.read_bytes(), 0o755),
         ('tblgen/release.json', manifest, 0o644),
         *((f'tblgen/examples/{p.name}', p.read_bytes(), 0o644) for p in examples),

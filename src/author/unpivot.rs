@@ -54,14 +54,29 @@ pub(super) fn apply(plan: &mut Plan, step: &Value, path: &str) -> Result<()> {
         keys(f, &p, contract::META)?;
         contract::metadata(f, &p, true)?;
         reserve(f, &mut used, &p)?;
+        let binding = f["name"].as_str().unwrap();
+        let mut wire_field = f.clone();
+        if plan.scope.0.iter().any(|c| field_eq(c.name(), binding)) {
+            // Reshaping fields with an upstream namesake are otherwise resolved
+            // as passthroughs by spec v1 and acquire the wrong source metadata.
+            let mut name = format!("author_pivot_{key}_{i}");
+            while plan.scope.0.iter().any(|c| field_eq(c.name(), &name))
+                || headers
+                    .iter()
+                    .any(|h| h["name"].as_str().is_some_and(|v| field_eq(v, &name)))
+            {
+                name.push('_');
+            }
+            wire_field["name"] = json!(name);
+        }
         columns.push(Column {
             id: format!("pivot/{key}/{i}"),
-            binding: f["name"].as_str().unwrap().into(),
+            binding: binding.into(),
             role: None,
-            field: f.clone(),
+            field: wire_field.clone(),
             dependencies: vec![],
         });
-        fields.push(f.clone());
+        fields.push(wire_field);
     }
 
     let rows = array(&step["rows"], &format!("{path}/rows"))?;
@@ -74,6 +89,7 @@ pub(super) fn apply(plan: &mut Plan, step: &Value, path: &str) -> Result<()> {
     }
     let mut values = Vec::with_capacity(rows.len());
     let mut preparations = Vec::new();
+    let mut cell_paths = Vec::new();
     let mut expressions = Vec::new();
     let mut occupied: BTreeSet<_> = plan
         .scope
@@ -99,7 +115,12 @@ pub(super) fn apply(plan: &mut Plan, step: &Value, path: &str) -> Result<()> {
         for (i, (cell, field)) in cells.iter().zip(headers).enumerate() {
             let p = format!("{row_path}/{i}");
             let expr = bind_expr(&plan.scope, cell, &p)?;
-            contract::compatible(&expr.shape, field, &p)?;
+            // A numeric zero or NULL fits even a decimal with no integer digits.
+            let exact = expr.data_type() == field["dataType"].as_str().unwrap()
+                && matches!(&expr.expr, Expr::Literal(v) if v.is_null() || (expr.data_type()=="N" && v.as_f64()==Some(0.0)));
+            if !exact {
+                contract::compatible(&expr.shape, field, &p)?;
+            }
             let deps = &mut columns[first + i].dependencies;
             for id in expr.dependencies() {
                 if !deps.contains(&id) {
@@ -121,6 +142,7 @@ pub(super) fn apply(plan: &mut Plan, step: &Value, path: &str) -> Result<()> {
                     f["isDimension"] = field["isDimension"].clone();
                     f["exp"] = json!(expr.render());
                     preparations.push(json!({"type":"AddField","fields":[name],"addField":f}));
+                    cell_paths.push(p);
                     json!({"name":name,"dataType":field["dataType"]})
                 }
             };
@@ -131,10 +153,10 @@ pub(super) fn apply(plan: &mut Plan, step: &Value, path: &str) -> Result<()> {
     }
     if !preparations.is_empty() {
         plan.push(json!({"key":key,"alias":key,"type":"Select","inputs":[plan.head],"steps":preparations}),
-                  path,json!({"op":"pivotCells"}));
+                  path,json!({"op":"pivotCells","stepPaths":cell_paths}));
     }
     let pivot = plan.next_key();
-    let header_names: Vec<_> = headers.iter().map(|f| &f["name"]).collect();
+    let header_names: Vec<_> = fields[first..].iter().map(|f| &f["name"]).collect();
     plan.scope = Scope(columns);
     plan.push(json!({"key":pivot,"alias":pivot,"type":"ColToRow","inputs":[plan.head],"fields":fields,
             "config":{"colToRowInfo":{"headers":header_names,"valuesArray":values}}}),
@@ -171,7 +193,7 @@ pub(super) fn apply(plan: &mut Plan, step: &Value, path: &str) -> Result<()> {
         predicates.push(format!("[{}] IS NOT NULL", c.name().replace(']', "]]")));
     }
     let key = plan.next_key();
-    let filter = json!({"type":"Filter","fields":names,"filter":predicates.join(" OR ")});
+    let filter = json!({"type":"Filter","fields":[names[0]],"filter":predicates.join(" OR ")});
     plan.push(
         json!({"key":key,"alias":key,"type":"Select","inputs":[plan.head],"steps":[filter]}),
         path,

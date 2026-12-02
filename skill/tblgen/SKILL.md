@@ -254,6 +254,8 @@ python3 "$RUN" check <项目目录>
 3. **字段与口径依据**：分列用户已确认、源文件已声明、仍属推断的内容；推断不能冒充确认。
 4. **未验证项**：外部依赖、真实执行、数据结果或设计器保存等剩余事项。转正目标仍有占位时明确未完成。
 
+编写作者文件时查阅技能包中的 `author.md`、`unpivot.md` 和 examples 下的作者示例。宽转长步骤的 keep 为透传列，columns 为新列元数据，rows 为多行类型化表达式，emptyGroups 显式选择保留或剔除空组。
+
 ## 启动器排障
 
 `run.py` 默认每小时最多查询一次 latest，下载并按发布元数据校验技能包，再使用该包 `release.json` 固定的二进制 SHA-256。`update` 强制查询；`TBLGEN_AUTO_UPDATE=0` 关闭自动跟踪，`TBLGEN_UPDATE_TTL_SECS` 改间隔。

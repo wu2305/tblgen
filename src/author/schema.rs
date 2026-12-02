@@ -27,7 +27,30 @@ pub fn document() -> Value {
         &["name", "from", "to", "keys", "joinType"],
     );
     let catalog = obj(json!({"relations":list(relation)}), &["relations"]);
+    let mapped = obj(
+        json!({"name":text,"dbfield":text,"dataType":ty,"length":int,"decimal":int,"isDimension":boolean}),
+        &["name", "dbfield", "dataType", "isDimension"],
+    );
+    let empty = json!({"oneOf":[{"const":"keep"},obj(json!({"dropWhenAllNull":cols}),&["dropWhenAllNull"])]});
+    let ev = json!({"oneOf":[
+        obj(json!({"kind":{"const":"declared"}}),&["kind"]),
+        obj(json!({"kind":{"const":"databaseConstraint"},"reference":text}),&["kind","reference"]),
+        obj(json!({"kind":{"const":"dataCheck"},"scope":text,"reference":text,"result":{"enum":["unique","duplicates"]}}),&["kind","scope","reference","result"])
+    ]});
+    let grain = obj(
+        json!({"columns":cols,"evidence":ev}),
+        &["columns", "evidence"],
+    );
+    let semantics = obj(
+        json!({"column":col,"kind":{"enum":["additive","weighted","ratio","snapshot","cumulative","unknown"]},"policy":text}),
+        &["column", "kind"],
+    );
+    let contracts = obj(
+        json!({"sourceGrain":grain,"targetGrain":list(text.clone()),"metrics":list(semantics)}),
+        &[],
+    );
     let steps = json!({"oneOf":[
+        obj(json!({"op":{"const":"unpivot"},"keep":cols,"columns":list(mapped),"rows":list(list(expr.clone())),"emptyGroups":empty}),&["op","keep","columns","rows","emptyGroups"]),
         obj(json!({"op":{"const":"relate"},"path":{"type":"array","minItems":1,"items":segment},"as":segment,"on":expr}),&["op","path"]),
         obj(json!({"op":{"const":"filter"},"expr":expr}),&["op","expr"]),
         obj(json!({"op":{"const":"derive"},"name":text,"expr":expr,"isDimension":boolean,"dbfield":text,"replace":boolean}),&["op","name","expr","isDimension"]),
@@ -41,7 +64,7 @@ pub fn document() -> Value {
     );
     let mut schema = obj(
         json!({"authorVersion":{"const":1},"sources":{"type":"object","minProperties":1,"additionalProperties":text},
-        "from":text,"catalog":{"oneOf":[text,{"$ref":"#/definitions/catalog"}]},"steps":list(steps),"properties":{"type":"object"},"output":{"type":"array","minItems":1,"items":output}}),
+        "from":text,"contracts":contracts,"catalog":{"oneOf":[text,{"$ref":"#/definitions/catalog"}]},"steps":list(steps),"properties":{"type":"object"},"output":{"type":"array","minItems":1,"items":output}}),
         &["authorVersion", "sources", "from", "output"],
     );
     schema["$schema"] = json!("http://json-schema.org/draft-07/schema#");

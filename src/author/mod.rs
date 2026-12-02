@@ -3,10 +3,10 @@ mod contract;
 mod expression;
 mod relations;
 pub use relations::{resolve_catalog, Catalog};
+mod properties;
 pub mod schema;
 mod steps;
 mod unpivot;
-mod properties;
 pub use expression::{bind_expr, BoundExpr, Expr, OPERATORS};
 mod snapshot;
 pub use contract::check_contract;
@@ -205,6 +205,18 @@ pub fn compile_with_catalog(
                             .strip_prefix("fields/")
                             .map(|f| format!("/output/{f}"))
                             .unwrap_or_else(|| path.clone())
+                    } else if let Some(cell) = suffix
+                        .strip_prefix("steps/")
+                        .and_then(|s| s.split('/').next()?.parse::<usize>().ok())
+                        .and_then(|idx| {
+                            plan.stages
+                                .get(i)?
+                                .pointer("/operation/stepPaths")?
+                                .get(idx)?
+                                .as_str()
+                        })
+                    {
+                        cell.into()
                     } else if path.starts_with("/steps/")
                         && (suffix.ends_with("/exp") || suffix.ends_with("/filter"))
                     {
@@ -222,7 +234,13 @@ pub fn compile_with_catalog(
     }
     let wire = wire.ok_or_else(|| error("", "backend", "gen produced no model"))?;
     check_contract(&doc["output"], &wire)?;
-    let properties = properties::analyze(doc, &source.scope(role), &mut plan.stages, &bindings, &mut diagnostics)?;
+    let properties = properties::analyze(
+        doc,
+        &source.scope(role),
+        &mut plan.stages,
+        &bindings,
+        &mut diagnostics,
+    )?;
     Ok(Compiled {
         spec,
         wire,
