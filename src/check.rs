@@ -1819,6 +1819,10 @@ fn check_select_steps(
         // flag stale declared fields without requiring full projection
         // equality on real-world wires
         let mut removed: Vec<String> = Vec::new();
+        // AddField collisions are initially only warnings because Java skips
+        // the step and keeps the prior field. They become errors only when
+        // the surviving field is later removed, proving the declared output is absent.
+        let mut skipped_addfields: Vec<(String, usize)> = Vec::new();
 
         for (si, step) in steps.iter().enumerate() {
             let spath = format!("{}/steps/{}", base, si);
@@ -2171,17 +2175,27 @@ fn check_select_steps(
                 Err("addField/name") => {
                     // Java's addField skips a name already in the query, so
                     // the step is a no-op and the earlier field survives —
-                    // names are unchanged, exactly as evolve_names left them
-                    diags.push(warn(
-                        format!("{}/addField/name", spath),
-                        "field.duplicate",
-                        &src(
-                            cite::QUERY_HELPER,
-                            "234",
-                            "DwDataFlowQueryHelper#addField",
-                        ),
-                        "step AddField names an existing field; the platform skips it and keeps the existing field",
-                    ));
+                    // names are unchanged, exactly as evolve_names left them.
+                    // Keep the diagnostic position stable; it is upgraded in
+                    // place only if the final projection proves the output absent.
+                    if let Some(nm) = step_obj
+                        .get("addField")
+                        .and_then(|a| a.get("name"))
+                        .and_then(Value::as_str)
+                        .filter(|nm| !nm.is_empty())
+                    {
+                        diags.push(warn(
+                            format!("{}/addField/name", spath),
+                            "field.duplicate",
+                            &src(
+                                cite::QUERY_HELPER,
+                                "234",
+                                "DwDataFlowQueryHelper#addField",
+                            ),
+                            "step AddField names an existing field; the platform skips it and keeps the existing field",
+                        ));
+                        skipped_addfields.push((nm.to_string(), diags.len() - 1));
+                    }
                 }
                 Err(tag) => {
                     diags.push(err(
@@ -2193,6 +2207,27 @@ fn check_select_steps(
                     current = None;
                     removed.clear();
                 }
+            }
+        }
+
+        for (nm, diag_index) in &skipped_addfields {
+            let mut output_declared = false;
+            if let Some(farr) = node.get("fields").and_then(Value::as_array) {
+                output_declared = farr.iter().any(|f| {
+                    f.get("hidden").and_then(Value::as_bool) != Some(true)
+                        && !skipped_field(f)
+                        && f.get("name").and_then(Value::as_str).is_some_and(|n| field_eq(n, nm))
+                        && f.get("exp").and_then(Value::as_str).is_some_and(|e| !e.trim().is_empty())
+                });
+            }
+            let missing = current.as_ref().is_some_and(|tracked| !tracked.contains(nm));
+            if output_declared && missing {
+                let d = &mut diags[*diag_index];
+                d.rule = "field.mismatch".to_string();
+                d.message = format!(
+                    "step AddField {:?} was skipped because the name already existed, and the surviving field was later removed; the declared calculated output is absent",
+                    nm
+                );
             }
         }
 

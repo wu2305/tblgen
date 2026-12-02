@@ -2409,3 +2409,57 @@ fn hidden_duplicate_is_warning_unless_java_query_compilation_can_collide() {
     assert!(diags.iter().any(|d| d.rule == "warn.field.duplicate.hidden"), "{diags:?}");
     assert!(!diags.iter().any(|d| d.rule == "field.duplicate"), "{diags:?}");
 }
+
+#[test]
+fn skipped_addfield_becomes_error_when_surviving_field_is_later_removed() {
+    let fields = json!([
+        {"name":"ID","dataType":"C","isDimension":true},
+        {"name":"ID","dataType":"N","isDimension":false,"exp":"tonum([ID])","dbfield":"ID_N"}
+    ]);
+    // The first output field is metadata for the original ID; the second is
+    // what the skipped AddField intended. Distinct dbfield values keep this
+    // fixture focused on the step/output lifecycle rather than physical collisions.
+    let steps = json!([
+        {"type":"AddField","fields":["ID"],"addField":{"name":"ID","dataType":"N","isDimension":false,"exp":"tonum([ID])"}},
+        {"type":"RemoveField","fields":["ID"]}
+    ]);
+    let w = select_wire(steps, fields);
+    let diags = check(&w);
+    assert!(diags.iter().any(|d| d.rule == "field.mismatch" && !d.is_warning()), "{diags:?}");
+    assert!(!diags.iter().any(|d| d.rule == "warn.field.duplicate"), "{diags:?}");
+
+    // Without the later removal the original field survives, so the skip is
+    // still only a warning.
+    let steps = json!([
+        {"type":"AddField","fields":["ID"],"addField":{"name":"ID","dataType":"N","isDimension":false,"exp":"tonum([ID])"}}
+    ]);
+    let w = select_wire(steps, json!([{"name":"ID","dataType":"C","isDimension":true}]));
+    let diags = check(&w);
+    assert!(diags.iter().any(|d| d.rule == "warn.field.duplicate"), "{diags:?}");
+    assert!(!diags.iter().any(|d| d.rule == "field.mismatch"), "{diags:?}");
+}
+
+#[test]
+fn extract_dbfield_collision_is_warning_but_hidden_or_nonextractable_entries_do_not_collide() {
+    let tbl = json!({
+        "properties":{"extractDataEnabled":true,"dbTableName":"fact_x"},
+        "dimensions":[
+            {"name":"项目A","dbfield":"ITEM","dataType":"C","isDimension":true},
+            {"name":"项目B","dbfield":"item","dataType":"C","isDimension":true},
+            {"name":"辅助","dbfield":"ITEM","dataType":"C","isDimension":true,"hidden":true}
+        ],
+        "measures":[
+            {"name":"金额","dbfield":"AMT","dataType":"N"},
+            {"name":"金额快照","dbfield":"AMT","dataType":"N","extractable":false}
+        ],
+        "dataFlow":{"nodes":{
+            "src":{"id":"src","type":"FileInput","alias":"src","fileName":"x.xlsx#S","fields":[{"name":"项目A","dataType":"C","isDimension":true}]},
+            "default":{"id":"default","type":"Output","alias":"out","inputNodes":["src"],"fields":[]}
+        }}
+    });
+    let ds = check(&tbl);
+    let hits: Vec<_> = ds.iter().filter(|d| d.rule == "warn.extract.dbfield.collision").collect();
+    assert_eq!(hits.len(), 1, "{ds:?}");
+    assert!(hits[0].path.starts_with("/dimensions/1/dbfield"), "{:?}", hits[0]);
+    assert!(hits[0].message.contains("项目A") && hits[0].message.contains("项目B"));
+}

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -208,13 +208,73 @@ pub(super) fn check_extract_dbfields(diags: &mut Vec<Diag>, tbl: &Value) {
     if !extract {
         return;
     }
+    let mut physical: HashMap<String, String> = HashMap::new();
     for key in ["dimensions", "measures"] {
         let Some(arr) = tbl.get(key).and_then(Value::as_array) else {
             continue;
         };
         for (i, item) in arr.iter().enumerate() {
             check_dbfield_entry(diags, item, &format!("/{}", key), i);
+            let mut entries = Vec::new();
+            collect_dbfield_entries(item, &format!("/{}/{}", key, i), &mut entries);
+            for (path, name, dbfield, extractable, hidden) in entries {
+                if hidden || !extractable {
+                    continue;
+                }
+                let physical_name = dbfield.to_uppercase();
+                if let Some(first_name) = physical.get(&physical_name) {
+                    diags.push(warn(
+                        format!("{}/dbfield", path),
+                        "extract.dbfield.collision",
+                        &src(cite::DATAFLOW_UTIL, "884", "DwUtilDataFlow#filterField"),
+                        format!(
+                            "output fields {:?} and {:?} both map to physical column {:?}; extraction DDL/DML uses dbfield as the target column",
+                            first_name, name, dbfield
+                        ),
+                    ));
+                } else {
+                    physical.insert(physical_name, name);
+                }
+            }
         }
+    }
+}
+
+fn collect_dbfield_entries(
+    v: &Value,
+    path: &str,
+    out: &mut Vec<(String, String, String, bool, bool)>,
+) {
+    match v {
+        Value::Array(arr) => {
+            for (i, item) in arr.iter().enumerate() {
+                collect_dbfield_entries(item, &format!("{}/{}", path, i), out);
+            }
+        }
+        Value::Object(o) => {
+            if looks_like_field(o) {
+                if let (Some(name), Some(dbfield)) = (
+                    o.get("name").and_then(Value::as_str),
+                    o.get("dbfield").and_then(Value::as_str),
+                ) {
+                    if !dbfield.trim().is_empty() {
+                        out.push((
+                            path.to_string(),
+                            name.to_string(),
+                            dbfield.to_string(),
+                            o.get("extractable").and_then(Value::as_bool) != Some(false),
+                            o.get("hidden").and_then(Value::as_bool) == Some(true),
+                        ));
+                    }
+                }
+            }
+            for k in PARTITION_CONTAINERS {
+                if let Some(child) = o.get(k) {
+                    collect_dbfield_entries(child, &format!("{}/{}", path, ptr_escape(k)), out);
+                }
+            }
+        }
+        _ => {}
     }
 }
 

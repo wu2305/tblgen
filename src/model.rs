@@ -907,6 +907,8 @@ pub mod cite {
         "com.succez.bi/src/main/java/com/succez/dw/services/impl/dataflow/helper/DwDataFlowQueryHelper.java";
     pub const DATAFLOW_CTX: &str =
         "com.succez.bi/src/main/java/com/succez/dw/services/impl/dataflow/DwDataFlowContext.java";
+    pub const DATAFLOW_UTIL: &str =
+        "com.succez.bi/src/main/java/com/succez/dw/services/impl/dataflow/DwUtilDataFlow.java";
     pub const NODE_EXECUTOR: &str =
         "com.succez.bi/src/main/java/com/succez/dw/services/impl/dataflow/DwDataFlowNodeExecutorImpl.java";
     // individual contributor files under nodeImpls/ (COLUMNS_NODE is the
