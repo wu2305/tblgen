@@ -198,3 +198,72 @@ fn qualified_collision_and_nested_alias_do_not_rebind() {
     d["steps"].as_array_mut().unwrap().push(json!({"op":"derive","replace":true,"name":"name","isDimension":true,"expr":{"literal":"one","dataType":"C"}}));
     fail(&d, &s, "author.field.ambiguous", "/steps/3/name");
 }
+
+#[test]
+fn qualified_looking_literals_retain_distinct_source_identity() {
+    let (mut d, mut s) = fixture();
+    for role in ["trades", "accounts"] {
+        for (i, name) in ["[q].[m]", "[s0].[id]", "[s1].[id]"].iter().enumerate() {
+            let db = format!("literal_{i}");
+            s.sources
+                .get_mut(role)
+                .unwrap()
+                .fields
+                .push(json!({"name":name,"dbfield":db,"dataType":"I","isDimension":true}));
+            if role == "trades" {
+                d["output"].as_array_mut().unwrap().push(json!({"name":name,"source":{"role":"trades","name":name},"dbfield":db,"dataType":"I","isDimension":true}));
+            }
+        }
+    }
+    let c = compile(&d, &s).unwrap();
+    let nodes = &c.wire["dataFlow"]["nodes"];
+    for (i, name) in ["[q].[m]", "[s0].[id]", "[s1].[id]"].iter().enumerate() {
+        let out = &nodes["default"]["fields"][i + 4];
+        assert_eq!(out["originalField"], *name);
+        assert_eq!(out["originalNode"], "s0");
+        assert_ne!(out["inputField"], "id");
+        assert_ne!(out["inputField"], *name);
+        assert_eq!(nodes["s1"]["steps"][i]["fields"], json!([name]));
+        let projected = nodes["s4"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["dbfield"] == format!("literal_{i}"))
+            .unwrap();
+        assert_eq!(projected["inputNode"], "s1");
+        assert_eq!(projected["inputField"], out["inputField"]);
+    }
+}
+
+#[test]
+fn reuse_checks_original_key_and_predicate_identities() {
+    let (mut d, s) = fixture();
+    d["steps"] = json!([{"op":"relate","path":["buyer"]},{"op":"derive","name":"buyer_id","replace":true,"isDimension":true,"expr":{"literal":8,"dataType":"I"}},{"op":"relate","path":["buyer"]}]);
+    d["output"].as_array_mut().unwrap().truncate(2);
+    fail(
+        &d,
+        &s,
+        "author.field.missing",
+        "/catalog/relations/0/keys/0/left",
+    );
+    d["steps"][1] = json!({"op":"exclude","columns":["buyer_id"]});
+    fail(
+        &d,
+        &s,
+        "author.field.missing",
+        "/catalog/relations/0/keys/0/left",
+    );
+    d["steps"][1] = json!({"op":"aggregate","groupBy":[{"role":"buyer","name":"name"}],"metrics":[{"fn":"COUNT","column":"buyer_id","name":"count"}]});
+    fail(
+        &d,
+        &s,
+        "author.field.missing",
+        "/catalog/relations/0/keys/0/left",
+    );
+    d["steps"][1] = json!({"op":"rename","column":"buyer_id","to":"buyer_key"});
+    compile(&d, &s).unwrap();
+    d["catalog"]["relations"][0]["on"] =
+        json!({"op":"isNotNull","args":[{"col":{"role":"right","name":"region_id"}}]});
+    d["steps"][1] = json!({"op":"exclude","columns":[{"role":"buyer","name":"region_id"}]});
+    fail(&d, &s, "author.field.missing", "/catalog/relations/0/on");
+}

@@ -169,6 +169,7 @@ struct Instance {
     declaration: usize,
     extra_on: Option<Value>,
     joined_at: String,
+    bindings: Vec<(String, String)>,
 }
 
 pub(super) struct Relationships<'a> {
@@ -261,6 +262,11 @@ impl<'a> Relationships<'a> {
                 if inst.declaration != declaration || (last && inst.extra_on.as_ref() != extra) {
                     return Err(error(&p,"relation.conflict",format!("role {role} already names a different instance; give the new instance a distinct as")));
                 }
+                for (id, declared_at) in &inst.bindings {
+                    if !plan.scope.0.iter().any(|c| c.id == *id) {
+                        return Err(error(declared_at,"field.missing",format!("{source_role}/{name} at {p}: original input {id} of reused instance {role} is no longer visible")));
+                    }
+                }
                 if !plan
                     .scope
                     .0
@@ -283,9 +289,17 @@ impl<'a> Relationships<'a> {
                         format!("relationship {source_role}/{name} needs source {target}"),
                     )
                 })?;
+                safe_projection_names(plan, path);
+                let lp = plan.head.clone();
                 let left_schema = &self.sources.sources[source_role];
                 let left = endpoint_scope(left_schema, &parent_role, &plan.scope);
-                let right_scope = right.scope(&role);
+                let previous = std::mem::replace(&mut plan.scope, right.scope(&role));
+                let src_key = plan.next_key();
+                plan.push(json!({"key":src_key,"type":"ModelTable","alias":src_key,"config":{"moduleTablePath":right.reference},"fields":right.fields}),
+                    path,json!({"op":"relationSource","source":target,"role":role}));
+                safe_projection_names(plan, path);
+                let rp = plan.head.clone();
+                let right_scope = std::mem::replace(&mut plan.scope, previous);
                 let edge = Edge {
                     rel,
                     declaration,
@@ -296,7 +310,7 @@ impl<'a> Relationships<'a> {
                     extra,
                     path,
                 };
-                edge.lower(plan, right).map_err(|mut d| {
+                let bindings = edge.lower(plan, &lp, &rp).map_err(|mut d| {
                     d.message = format!("{source_role}/{name} at {p}: {}", d.message);
                     d
                 })?;
@@ -306,6 +320,7 @@ impl<'a> Relationships<'a> {
                         declaration,
                         extra_on: extra.cloned(),
                         joined_at: plan.head.clone(),
+                        bindings,
                     },
                 );
             }
@@ -313,6 +328,40 @@ impl<'a> Relationships<'a> {
             source_role = rel["to"].as_str().unwrap();
         }
         Ok(())
+    }
+}
+
+/// Join treats a bare inputField of the form [alias].[name] as a qualified
+/// query reference, even with an explicit inputNode. Rename bracket-leading
+/// wire names in a single-input Select, where Refactor operands are literal
+/// names. Author-visible names, IDs, physical names and origin are retained.
+fn safe_projection_names(plan: &mut Plan, path: &str) {
+    let key = plan.next_key();
+    let mut used: BTreeSet<_> = plan
+        .scope
+        .0
+        .iter()
+        .map(|c| c.name().to_uppercase())
+        .collect();
+    let mut steps = Vec::new();
+    let mut mappings = Vec::new();
+    for (i, c) in plan.scope.0.iter_mut().enumerate() {
+        if c.name().trim_start().starts_with('[') {
+            let mut name = format!("author_{key}_col_{i}");
+            while !used.insert(name.to_uppercase()) {
+                name.push('_');
+            }
+            steps.push(json!({"type":"Refactor","fields":[c.name()],"refactor":{"rename":name}}));
+            mappings.push(json!({"id":c.id,"from":c.name(),"to":name}));
+            c.field["name"] = json!(name);
+        }
+    }
+    if !steps.is_empty() {
+        plan.push(
+            json!({"key":key,"alias":key,"type":"Select","inputs":[plan.head],"steps":steps}),
+            path,
+            json!({"op":"wireRename","columns":mappings}),
+        );
     }
 }
 
@@ -347,9 +396,8 @@ fn qualified(alias: &str, name: &str) -> String {
     format!("[{alias}].[{}]", name.replace(']', "]]"))
 }
 impl Edge<'_> {
-    fn lower(self, plan: &mut Plan, source: &Source) -> Result<()> {
-        let lp = plan.head.clone();
-        let rp = plan.next_key();
+    fn lower(self, plan: &mut Plan, lp: &str, rp: &str) -> Result<Vec<(String, String)>> {
+        let mut bindings = Vec::new();
         let decl = format!("/catalog/relations/{}", self.declaration);
         let mut clauses = vec![];
         let mut join_keys = vec![];
@@ -364,13 +412,15 @@ impl Edge<'_> {
                     "join key types differ; declare matching source keys",
                 ));
             }
-            clauses.push(json!({"leftExp":qualified(&lp,l.name()),"operator":"=","rightExp":qualified(&rp,r.name())}));
+            bindings.push((l.id.clone(), ptr_push(&p, "left")));
+            bindings.push((r.id.clone(), ptr_push(&p, "right")));
+            clauses.push(json!({"leftExp":qualified(lp,l.name()),"operator":"=","rightExp":qualified(rp,r.name())}));
             join_keys.push(json!({"leftId":l.id,"rightId":r.id,"left":l.name(),"right":r.name()}));
         }
         let mut on = vec![];
         let mut both = Scope::default();
         let mut aliases = HashMap::new();
-        for (cols, side, alias) in [(&self.left, "left", &lp), (&self.right, "right", &rp)] {
+        for (cols, side, alias) in [(&self.left, "left", lp), (&self.right, "right", rp)] {
             for mut c in cols.0.clone() {
                 aliases.insert(c.id.clone(), alias);
                 c.role = Some(side.to_owned());
@@ -390,20 +440,23 @@ impl Edge<'_> {
                         "ON must be a bound predicate over left/right columns",
                     ));
                 }
+                bindings.extend(
+                    bound
+                        .dependencies()
+                        .into_iter()
+                        .map(|id| (id, path.clone())),
+                );
                 let rendered = bound.render_with(&|id, name| qualified(aliases[id], name));
                 clauses.push(json!({"clauseType":5,"exp":rendered}));
                 on.push(json!({"path":path,"exp":rendered,"dependencies":bound.dependencies()}));
             }
         }
-        let prior = std::mem::replace(&mut plan.scope, self.right.clone());
-        plan.push(json!({"key":rp,"type":"ModelTable","alias":rp,"config":{"moduleTablePath":source.reference},"fields":source.fields}),
-            self.path,json!({"op":"relationSource","source":self.rel["to"],"role":self.role}));
         let key = plan.next_key();
-        let (scope, fields) = join_projection(prior, self.right, &lp, &rp);
+        let (scope, fields) = join_projection(std::mem::take(&mut plan.scope), self.right, lp, rp);
         plan.scope = scope;
         plan.push(json!({"key":key,"alias":key,"type":"Join","inputs":[lp,rp],"config":{"joinConditions":[{"leftTable":lp,"rightTable":rp,"joinType":self.rel["joinType"],"clauses":clauses}]},"fields":fields}),
             self.path,json!({"op":"relate","role":self.role,"parentRole":self.parent_role,"relation":self.rel["name"],"source":self.rel["to"],"declaration":decl,"joinType":self.rel["joinType"],"keys":join_keys,"on":on,"expectedCardinality":self.rel["expectedCardinality"],"cardinalityStatus":"unverified"}));
-        Ok(())
+        Ok(bindings)
     }
 }
 
