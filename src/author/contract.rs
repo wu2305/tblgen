@@ -1,0 +1,228 @@
+use super::*;
+use std::collections::HashSet;
+
+pub(super) const META: &[&str] = &[
+    "name",
+    "dbfield",
+    "dataType",
+    "length",
+    "decimal",
+    "isDimension",
+];
+pub(super) fn metadata(f: &Value, path: &str, target: bool) -> Result<()> {
+    for k in ["name", "dbfield", "dataType"] {
+        string(&f[k], &ptr_push(path, k))?;
+    }
+    if !f["isDimension"].is_boolean() {
+        return Err(error(
+            &ptr_push(path, "isDimension"),
+            "metadata",
+            "expected boolean role",
+        ));
+    }
+    let ty = f["dataType"].as_str().unwrap();
+    if !matches!(
+        ty,
+        "C" | "N" | "I" | "D" | "T" | "P" | "M" | "X" | "J" | "U"
+    ) {
+        return Err(error(
+            &ptr_push(path, "dataType"),
+            "type",
+            format!("unknown platform dataType {ty:?}"),
+        ));
+    }
+    for k in ["length", "decimal"] {
+        if f.get(k).is_some() && f[k].as_i64().is_none() {
+            return Err(error(&ptr_push(path, k), "metadata", "expected integer"));
+        }
+    }
+    if ty == "N" && target {
+        let (Some(l), Some(d)) = (f["length"].as_i64(), f["decimal"].as_i64()) else {
+            return Err(error(
+                path,
+                "precision",
+                "numeric output needs length and decimal",
+            ));
+        };
+        if l < 1 || d < 0 || d > l {
+            return Err(error(
+                path,
+                "precision",
+                "invalid numeric precision or scale",
+            ));
+        }
+    }
+    if ty == "C" && target && !matches!(f["length"].as_i64(), Some(-1) | Some(1..)) {
+        return Err(error(
+            path,
+            "length",
+            "character output needs a positive length or -1",
+        ));
+    }
+    Ok(())
+}
+
+/// A storage contract may widen a value, but it cannot perform a cast/round.
+pub(super) fn compatible(src: &Value, dest: &Value, path: &str) -> Result<()> {
+    let ty = &src["dataType"];
+    if ty != &dest["dataType"] {
+        return Err(error(
+            path,
+            "conversion",
+            format!(
+                "{} ({ty}) needs an explicit conversion to {}",
+                src["name"], dest["dataType"]
+            ),
+        ));
+    }
+    let (l, d) = (src["length"].as_i64(), src["decimal"].as_i64());
+    match ty.as_str() {
+        Some("N") => {
+            let tl = dest["length"].as_i64().unwrap();
+            let td = dest["decimal"].as_i64().unwrap();
+            if !matches!((l,d),(Some(l),Some(d)) if l>0 && d>=0 && d<=l && td>=d && tl-td>=l-d) {
+                return Err(error(path,"precision",format!("cannot prove lossless numeric widening from ({l:?},{d:?}) to ({tl},{td}); use an explicit conversion")));
+            }
+        }
+        Some("C")
+            if dest["length"] != -1
+                && !matches!(l,Some(n) if n>0 && n<=dest["length"].as_i64().unwrap()) =>
+        {
+            return Err(error(
+                path,
+                "length",
+                "cannot prove lossless character widening",
+            ))
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(super) fn output(
+    contract: &Value,
+    scope: &Scope,
+    head: &str,
+) -> Result<(Value, Value, Vec<Value>)> {
+    let entries = array(contract, "/output")?;
+    if entries.is_empty() {
+        return Err(error("/output", "empty", "output must contain fields"));
+    }
+    let mut names = HashSet::new();
+    let mut physical = HashSet::new();
+    let mut fields = vec![];
+    let mut bindings = vec![];
+    let mut hints = Value::Null;
+    let mut top = Value::Null;
+    for (i, f) in entries.iter().enumerate() {
+        let p = format!("/output/{i}");
+        keys(
+            f,
+            &p,
+            &[
+                "name",
+                "dbfield",
+                "dataType",
+                "length",
+                "decimal",
+                "isDimension",
+                "source",
+            ],
+        )?;
+        metadata(f, &p, true)?;
+        let name = f["name"].as_str().unwrap();
+        for (seen, k) in [(&mut names, "name"), (&mut physical, "dbfield")] {
+            if !seen.insert(f[k].as_str().unwrap().to_uppercase()) {
+                return Err(error(
+                    &ptr_push(&p, k),
+                    "duplicate",
+                    format!("duplicate output {k} {}", f[k]),
+                ));
+            }
+        }
+        let source = f.get("source").unwrap_or(&f["name"]);
+        let col = scope.bind(
+            source,
+            &ptr_push(
+                &p,
+                if f.get("source").is_some() {
+                    "source"
+                } else {
+                    "name"
+                },
+            ),
+        )?;
+        compatible(&col.field, f, &p)?;
+        let mut out = f.clone();
+        out.as_object_mut().unwrap().remove("source");
+        out["inputField"] = json!(col.name());
+        fields.push(out);
+        bindings.push(json!({"name":name,"columnId":col.id}));
+        let partition = if f["isDimension"] == true {
+            "dimensions"
+        } else {
+            "measures"
+        };
+        for k in ["length", "decimal"] {
+            if f.get(k).is_none() {
+                if let Some(val) = col.field.get(k) {
+                    for arr in ["fields", partition] {
+                        hints["fieldOmissions"][arr][name][k] = val.clone()
+                    }
+                    top["fieldOmissions"][partition][name][k] = val.clone();
+                }
+            }
+        }
+    }
+    let mut node =
+        json!({"key":"out","alias":"out","type":"Output","inputs":[head],"fields":fields});
+    if !hints.is_null() {
+        node["wire"] = hints
+    }
+    Ok((node, top, bindings))
+}
+
+fn compare(f: &Value, w: &Value, path: &str) -> Result<()> {
+    for &k in META {
+        if f.get(k) != w.get(k) {
+            return Err(error(
+                &ptr_push(path, k),
+                "contract",
+                format!("expected {:?}, generated {:?}", f.get(k), w.get(k)),
+            ));
+        }
+    }
+    Ok(())
+}
+/// Compare ordered Output fields AND authoritative top-level partitions, including absence.
+pub fn check_contract(contract: &Value, wire: &Value) -> Result<()> {
+    let expected = array(contract, "/output")?;
+    let actual = wire
+        .pointer("/dataFlow/nodes/default/fields")
+        .and_then(Value::as_array)
+        .ok_or_else(|| error("/output", "contract", "default Output has no fields"))?;
+    if expected.len() != actual.len() {
+        return Err(error("/output", "contract", "field count mismatch"));
+    }
+    for (i, (f, w)) in expected.iter().zip(actual).enumerate() {
+        compare(f, w, &format!("/output/{i}"))?
+    }
+    for (key, dim) in [("dimensions", true), ("measures", false)] {
+        let mut partition = wire[key].as_array().into_iter().flatten();
+        for (i, f) in expected
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f["isDimension"] == dim)
+        {
+            compare(
+                f,
+                partition.next().unwrap_or(&Value::Null),
+                &format!("/output/{i}"),
+            )?;
+        }
+        if partition.next().is_some() {
+            return Err(error("/output", "contract", format!("extra {key}")));
+        }
+    }
+    Ok(())
+}
