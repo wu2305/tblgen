@@ -398,7 +398,7 @@ fn check_data_type_domain(diags: &mut Vec<Diag>, value: &str, path: &str, spec: 
         let diag = err(
             path.to_string(),
             "field.dataType.domain",
-            "com.succez.bi/src/main/java/com/succez/commons/jdbc/ColumnTypes.java:60 ColumnTypes.TYPES",
+            "com.succez.bi/src/main/java/com/succez/commons/jdbc/ColumnTypes.java and web/static-file/types/common-meta-types.d.ts FieldDataType",
             format!(
                 "field.dataType {:?} is not a single platform type code; the loader silently uses only '{}'",
                 value, first
@@ -413,7 +413,7 @@ fn check_data_type_domain(diags: &mut Vec<Diag>, value: &str, path: &str, spec: 
         let diag = warn(
             path.to_string(),
             "field.dataType.unknown",
-            "com.succez.bi/src/main/java/com/succez/commons/jdbc/ColumnTypes.java:60 ColumnTypes.TYPES",
+            "com.succez.bi/src/main/java/com/succez/commons/jdbc/ColumnTypes.java and web/static-file/types/common-meta-types.d.ts FieldDataType",
             format!(
                 "field.dataType '{}' is outside the platform model type domain {:?}; the server preserves it but type behavior is undefined",
                 first, MODEL_TYPES
@@ -659,9 +659,9 @@ fn check_primary_output_duplicates(diags: &mut Vec<Diag>, node: &Value, base: &s
     let Some(fields) = node.get("fields").and_then(Value::as_array) else {
         return;
     };
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut seen: HashMap<String, (usize, bool)> = HashMap::new();
     for (i, f) in fields.iter().enumerate() {
-        if f.get("hidden").and_then(Value::as_bool) == Some(true) || skipped_field(f) {
+        if skipped_field(f) {
             continue;
         }
         let Some(name) = f
@@ -671,20 +671,56 @@ fn check_primary_output_duplicates(diags: &mut Vec<Diag>, node: &Value, base: &s
         else {
             continue;
         };
+        let hidden = f.get("hidden").and_then(Value::as_bool) == Some(true);
         let key = name.to_uppercase();
-        if let Some(first) = seen.insert(key, i) {
-            diags.push(err(
-                format!("{}/fields/{}/name", base, i),
-                "field.duplicate",
-                &format!(
-                    "com.succez.bi/src/main/java/com/succez/dw/utils/impl/query/meta/QueryImpl.java:428 QueryImpl#addField; {}:1706 DwDataFlowQueryHelper#convertInputField",
-                    cite::QUERY_HELPER
-                ),
-                format!(
-                    "{} node has duplicate visible output field {:?} (first at fields/{})",
-                    ty, name, first
-                ),
-            ));
+        if let Some((first, first_hidden)) = seen.insert(key, (i, hidden)) {
+            let first_f = &fields[first];
+            let binding = |x: &Value| {
+                let input = x.get("inputField").and_then(Value::as_str).unwrap_or("").to_uppercase();
+                let input_node = x.get("inputNode").and_then(Value::as_str).unwrap_or("").to_uppercase();
+                (input_node, input)
+            };
+            let calculated = |x: &Value| x.get("exp").and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty());
+            let both_visible = !hidden && !first_hidden;
+            // Hidden fields are still metadata and, outside Union, normally
+            // participate in convertInputField/addCalculatedFields before the
+            // executor removes non-group hidden output. They are therefore not
+            // universally ignorable. A hard collision is provable when a
+            // calculated field is added under an existing name, or when two
+            // entries bind distinct upstream query fields and are both renamed
+            // to the same output key. Same-binding hidden mirrors may collapse
+            // harmlessly, so those remain metadata warnings.
+            let runtime_collision = ty != "Union"
+                && (calculated(f)
+                    || calculated(first_f)
+                    || (!binding(f).1.is_empty()
+                        && !binding(first_f).1.is_empty()
+                        && binding(f) != binding(first_f)));
+            let source = format!(
+                "com.succez.bi/src/main/java/com/succez/dw/utils/impl/query/meta/QueryImpl.java:428 QueryImpl#addField; {}:1649 syncFields,1706 convertInputField; Union contributor skips hidden fields",
+                cite::QUERY_HELPER
+            );
+            if both_visible || runtime_collision {
+                diags.push(err(
+                    format!("{}/fields/{}/name", base, i),
+                    "field.duplicate",
+                    &source,
+                    format!(
+                        "{} node has duplicate output field {:?} (first at fields/{})",
+                        ty, name, first
+                    ),
+                ));
+            } else {
+                diags.push(warn(
+                    format!("{}/fields/{}/name", base, i),
+                    "field.duplicate.hidden",
+                    &source,
+                    format!(
+                        "{} node has duplicate field {:?} involving hidden metadata (first at fields/{}); hidden entries may be ignored at runtime but name-keyed metadata synchronization can collapse or misbind them",
+                        ty, name, first
+                    ),
+                ));
+            }
         }
     }
 }
@@ -1783,6 +1819,10 @@ fn check_select_steps(
         // flag stale declared fields without requiring full projection
         // equality on real-world wires
         let mut removed: Vec<String> = Vec::new();
+        // AddField collisions are initially only warnings because Java skips
+        // the step and keeps the prior field. They become errors only when
+        // the surviving field is later removed, proving the declared output is absent.
+        let mut skipped_addfields: Vec<(String, usize)> = Vec::new();
 
         for (si, step) in steps.iter().enumerate() {
             let spath = format!("{}/steps/{}", base, si);
@@ -2135,17 +2175,27 @@ fn check_select_steps(
                 Err("addField/name") => {
                     // Java's addField skips a name already in the query, so
                     // the step is a no-op and the earlier field survives —
-                    // names are unchanged, exactly as evolve_names left them
-                    diags.push(warn(
-                        format!("{}/addField/name", spath),
-                        "field.duplicate",
-                        &src(
-                            cite::QUERY_HELPER,
-                            "234",
-                            "DwDataFlowQueryHelper#addField",
-                        ),
-                        "step AddField names an existing field; the platform skips it and keeps the existing field",
-                    ));
+                    // names are unchanged, exactly as evolve_names left them.
+                    // Keep the diagnostic position stable; it is upgraded in
+                    // place only if the final projection proves the output absent.
+                    if let Some(nm) = step_obj
+                        .get("addField")
+                        .and_then(|a| a.get("name"))
+                        .and_then(Value::as_str)
+                        .filter(|nm| !nm.is_empty())
+                    {
+                        diags.push(warn(
+                            format!("{}/addField/name", spath),
+                            "field.duplicate",
+                            &src(
+                                cite::QUERY_HELPER,
+                                "234",
+                                "DwDataFlowQueryHelper#addField",
+                            ),
+                            "step AddField names an existing field; the platform skips it and keeps the existing field",
+                        ));
+                        skipped_addfields.push((nm.to_string(), diags.len() - 1));
+                    }
                 }
                 Err(tag) => {
                     diags.push(err(
@@ -2157,6 +2207,27 @@ fn check_select_steps(
                     current = None;
                     removed.clear();
                 }
+            }
+        }
+
+        for (nm, diag_index) in &skipped_addfields {
+            let mut output_declared = false;
+            if let Some(farr) = node.get("fields").and_then(Value::as_array) {
+                output_declared = farr.iter().any(|f| {
+                    f.get("hidden").and_then(Value::as_bool) != Some(true)
+                        && !skipped_field(f)
+                        && f.get("name").and_then(Value::as_str).is_some_and(|n| field_eq(n, nm))
+                        && f.get("exp").and_then(Value::as_str).is_some_and(|e| !e.trim().is_empty())
+                });
+            }
+            let missing = current.as_ref().is_some_and(|tracked| !tracked.contains(nm));
+            if output_declared && missing {
+                let d = &mut diags[*diag_index];
+                d.rule = "field.mismatch".to_string();
+                d.message = format!(
+                    "step AddField {:?} was skipped because the name already existed, and that name is absent from the final provable projection; the declared calculated output is missing",
+                    nm
+                );
             }
         }
 

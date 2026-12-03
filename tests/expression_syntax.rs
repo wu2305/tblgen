@@ -120,11 +120,14 @@ fn node_filter_clause_expressions_are_lexed_but_right_values_stay_constants() {
     let mut spec = filter_spec("[营业日] != NULL");
     spec["nodes"][1]["config"] = json!({"filter":{"matchAll":true,"enabled":true,"clauses":[
         {"leftExp":"([营业日]","operator":"==","rightValue":"2026-01-01"},
-        {"leftExp":"[营业日]","operator":"==","rightValue":"'unterminated"}
+        {"leftExp":"[营业日]","operator":"==","rightValue":"'unterminated"},
+        {"leftExp":"[营业日]","operator":"==","rightValue":"=([营业日]"}
     ]}});
     let diagnostics = validate_spec(&spec);
     assert!(diagnostics.iter().any(|d| d.rule == "err.exp.syntax"
         && d.path == "/nodes/1/config/filter/clauses/0/leftExp"), "{diagnostics:?}");
     assert!(!diagnostics.iter().any(|d| d.path == "/nodes/1/config/filter/clauses/1/rightValue"),
         "{diagnostics:?}");
+    assert!(diagnostics.iter().any(|d| d.rule == "err.exp.syntax"
+        && d.path == "/nodes/1/config/filter/clauses/2/rightValue"), "{diagnostics:?}");
 }

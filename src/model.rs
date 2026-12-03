@@ -907,6 +907,8 @@ pub mod cite {
         "com.succez.bi/src/main/java/com/succez/dw/services/impl/dataflow/helper/DwDataFlowQueryHelper.java";
     pub const DATAFLOW_CTX: &str =
         "com.succez.bi/src/main/java/com/succez/dw/services/impl/dataflow/DwDataFlowContext.java";
+    pub const DATAFLOW_UTIL: &str =
+        "com.succez.bi/src/main/java/com/succez/dw/services/impl/dataflow/DwUtilDataFlow.java";
     pub const NODE_EXECUTOR: &str =
         "com.succez.bi/src/main/java/com/succez/dw/services/impl/dataflow/DwDataFlowNodeExecutorImpl.java";
     // individual contributor files under nodeImpls/ (COLUMNS_NODE is the
@@ -946,8 +948,10 @@ pub mod cite {
 pub fn exp_bracket_refs(exp: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     scan_bracket_refs(exp, |reference| {
-        let qualified =
-            reference.chained_before || reference.chained_after || reference.name.contains('.');
+        // A dot inside one bracketed token is part of that identifier: the
+        // Java lexer consumes `[a.b]` as one IDENTIFIER and never splits it at
+        // the dot. Only a separate bracket chain is qualified.
+        let qualified = reference.chained_before || reference.chained_after;
         out.push((reference.name, qualified));
     });
     out

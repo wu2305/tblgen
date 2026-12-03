@@ -1425,7 +1425,7 @@ fn bracket_reference_projections_share_chain_boundaries() {
                 ("字段", true),
                 ("年", true),
                 ("裸字段", false),
-                ("单个.名称", true),
+                ("单个.名称", false),
             ][..],
             &["表"][..],
         ),
