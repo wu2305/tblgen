@@ -76,6 +76,8 @@ def main(argv):
     skill_md = SKILL_DIR / 'SKILL.md'
     run_py = SKILL_DIR / 'run.py'
     examples = [ROOT / 'examples' / f'{n}.spec.json' for n in EXAMPLES]
+    examples.extend(ROOT / 'examples' / name for name in
+                    ('orders.author.json', 'trading.author.json', 'trading.relations.json'))
     for p in (skill_md, run_py, *examples):
         if not p.is_file():
             print(f'missing skill file: {p}', file=sys.stderr)
@@ -84,6 +86,8 @@ def main(argv):
     out = dist / f'tblgen-skill-{tag}.zip'
     entries = [
         ('tblgen/SKILL.md', skill_md.read_bytes(), 0o644),
+        ('tblgen/author.md', (ROOT / 'docs' / 'author.md').read_bytes(), 0o644),
+        ('tblgen/unpivot.md', (SKILL_DIR / 'unpivot.md').read_bytes(), 0o644),
         ('tblgen/run.py', run_py.read_bytes(), 0o755),
         ('tblgen/release.json', manifest, 0o644),
         *((f'tblgen/examples/{p.name}', p.read_bytes(), 0o644) for p in examples),

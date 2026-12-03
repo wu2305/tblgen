@@ -1,0 +1,17 @@
+{
+  "authorVersion": 1,
+  "sources": {"trades": "trades.tbl", "accounts": "accounts.tbl", "regions": "regions.tbl"},
+  "from": "trades",
+  "catalog": "trading.relations.json",
+  "steps": [
+    {"op": "relate", "path": ["buyer"]},
+    {"op": "relate", "path": ["seller"]},
+    {"op": "relate", "path": ["buyer", "region"]}
+  ],
+  "output": [
+    {"name": "trade", "source": {"role": "trades", "name": "id"}, "dbfield": "trade_id", "dataType": "I", "isDimension": true},
+    {"name": "buyer", "source": {"role": "buyer", "name": "name"}, "dbfield": "buyer_name", "dataType": "C", "length": 40, "isDimension": true},
+    {"name": "seller", "source": {"role": "seller", "name": "name"}, "dbfield": "seller_name", "dataType": "C", "length": 40, "isDimension": true},
+    {"name": "region", "source": {"role": "buyer.region", "name": "name"}, "dbfield": "buyer_region", "dataType": "C", "length": 40, "isDimension": true}
+  ]
+}

@@ -25,6 +25,7 @@ use tblgen::gen::generate_with_diagnostics;
 use tblgen::schema::schema_document;
 use tblgen::Diag;
 
+mod author_cli;
 mod output;
 
 use output::{json_text, write_exclusive_all, write_out};
@@ -32,6 +33,8 @@ use output::{json_text, write_exclusive_all, write_out};
 const USAGE: &str = "tblgen — offline .tbl <-> spec-format v1 converter
 
 USAGE:
+    tblgen author schema
+    tblgen author resolve|spec|gen|explain <author.json> [--model-path model.tbl] [-o path]
     tblgen gen <spec.json> [-o out.tbl]
     tblgen decompile <file.tbl> [-o out.json]
     tblgen check <file|dir>... [--exclude <path>]... [--jobs N]
@@ -81,6 +84,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     match args[0].as_str() {
+        "author" => author_cli::run(&args[1..]),
         "gen" => cmd_gen(&args[1..]),
         "decompile" => cmd_decompile(&args[1..]),
         "check" => cmd_check(&args[1..]),

@@ -23,6 +23,17 @@ description: 离线生成、校验、反解和维护 SuccBI 的 .tbl 加工模�
 | 只改脚本 | 输出字段契约不变时只改 `.action.ts`；字段/类型改变时同步 Script 节点和下游 | 脚本和依赖模型检查；未执行就明确写未执行 |
 | 读/改存量 | `decompile` 后先看形态和 stderr；按下方能力表选择编辑路径 | 无修改往返与改后检查分别说明 |
 
+### 从上游模型按固定合同生成
+
+以下命令使用已安装的二进制 `tblgen`。技能包启动器使用 `python3 "$RUN" author ...`。例如 `tblgen author gen model.author.json -o projects/P/data/tables/dwd/result.tbl`，再执行 `tblgen check projects/P/data/tables/dwd/result.tbl`。
+
+1. 运行 `tblgen author resolve <作者文件> --model-path <最终路径>` 查看 sources 各角色的上游逻辑名与类型。作者文件顶层使用 authorVersion:1、sources、from、steps、output，可写 properties。sources 是角色名到引用路径的对象，例如 `{"orders":"../ods/orders.tbl"}`。相对源路径以最终模型所在目录为起点。from 是起始角色的字符串，例如 `"orders"`。
+2. 复制包内 examples/orders.author.json 的结构。仅写增量步骤，按业务要求选择 filter、derive、rename、select、exclude、aggregate。列引用使用完整逻辑名或 {role,name}。COUNT 明确计哪列，SUM 明确求和哪列。typed NULL 用 {"literal":null,"dataType":"N"}。
+3. output 数组逐项声明 name/dbfield/dataType/isDimension，N 指定 length/decimal、C 指定 length。source 映射到可见列，同名可省。N→I 的 cast 需要 policy:"exact-i32-or-null"，小数和越界置 NULL；须确认与业务约定一致。
+4. `author schema` 查询完整语法，`author explain` 核对阶段、ID 和依赖，`author spec` 可导出中间规格。以上命令（除 schema）用 --model-path 指向最终目标。执行 `author gen 作者文件 -o 最终.tbl` 和 `check 项目`。遇到 author.precision 或 author.conversion 应核对源类型和业务转换策略；author.field.missing 应核对来源、改名和当前投影。行结果通过独立数据或引擎验证。
+
+多表请参考包内 examples/trading.author.json 与 examples/trading.relations.json。catalog 的每条关系写明 name/from/to/joinType 以及所有 keys；同一 catalog 可供多个作者文件引用，外部路径相对作者文件。步骤用 {"op":"relate","path":["buyer","region"]} 展开，字段用 {role:"buyer.region",name:"name"}。涉及未匹配行时明确 LeftJoin。ON 条件用 left/right 角色；后置 filter 在 Join 后执行。用 explain 核对键数、每端 ID 和声明来源，再用数据检查基数、NULL 与重复行。
+
 ### 开工的五项信息
 
 先从现有模型、源字段声明、仓库约定和用户要求读取；已有依据时不重复提问。
@@ -90,7 +101,7 @@ python3 "$RUN" new dsl --table dwd_demo --schema dwd --extract true \
 - `--fields alias.字段[=dbfield]` 明确来源；裸同名字段报歧义。`name=dbfield` 只覆盖输出物理列，不改上游。DSL 根据输入声明识别逻辑名中的 `=`，如 `daily.业务日期(营业日=上报日前一天)=DATA_DATE`；完整字段名与物理列覆盖都成立时会报歧义，改用不冲突的别名或完整 spec。Join 同样只接受能唯一定位两侧字段的条件。
 - `--join-type` 默认为 `LeftJoin`，对本命令所有关联生效。不同边使用不同 Join 类型、同时输出两个来源的同名列并重命名时，写完整 spec。
 - `new` 是起点；后续过滤、改名、计算、宽转长在保存的 spec 中补齐。复杂 Join 也可直接写 spec。
-- `new dsl --fields` 的 `:TYPE:` 只继承/声明字段元数据，不能表达“把上游字符列运行时转换为数值”。需要转换时先 `--spec-out` 保存规格，再在 Select 增加 Refactor 步骤并显式给出节点 `fields` 的目标 `dataType/length/decimal`：
+- `new dsl --fields` 只接受 `[alias.]name[=dbfield]`，类型继承上游。带 `:TYPE:` 的字段声明用于 Script/Ods。需要运行时转换时先用 `--spec-out` 保存规格，再在 Select 增加 Refactor 步骤并显式给出节点 `fields` 的目标 `dataType/length/decimal`：
 
 ```json
 {"type":"Refactor","fields":["间夜数"],"refactor":{"dataType":"N"}}
@@ -244,6 +255,8 @@ python3 "$RUN" check <项目目录>
 2. **引擎证据**：执行过的检查与结果；适用的 Join 附 `--sql` 核对结论。未执行时写具体原因。原生 Sql/Script 不套用声明式 preview 能力。
 3. **字段与口径依据**：分列用户已确认、源文件已声明、仍属推断的内容；推断不能冒充确认。
 4. **未验证项**：外部依赖、真实执行、数据结果或设计器保存等剩余事项。转正目标仍有占位时明确未完成。
+
+编写作者文件时查阅技能包中的 `author.md`、`unpivot.md` 和 examples 下的作者示例。宽转长步骤的 keep 为透传列，columns 为新列元数据，rows 为多行类型化表达式，emptyGroups 显式选择保留或剔除空组。
 
 ## 启动器排障
 

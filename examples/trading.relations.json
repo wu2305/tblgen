@@ -1,0 +1,11 @@
+{
+  "relations": [
+    {"name": "buyer", "from": "trades", "to": "accounts", "joinType": "LeftJoin",
+     "keys": [{"left": "buyer_id", "right": "id"}, {"left": "revision", "right": "revision"}],
+     "expectedCardinality": "many-to-one"},
+    {"name": "seller", "from": "trades", "to": "accounts", "joinType": "LeftJoin",
+     "keys": [{"left": "seller_id", "right": "id"}, {"left": "revision", "right": "revision"}]},
+    {"name": "region", "from": "accounts", "to": "regions", "joinType": "LeftJoin",
+     "keys": [{"left": "region_id", "right": "id"}]}
+  ]
+}
