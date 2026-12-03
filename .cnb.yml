@@ -5,21 +5,24 @@
       docker:
         image: messense/cargo-zigbuild@sha256:3abe26afb5537ea225c223c6790c1bf056271ef51ea52d2c4e343c569c8f129a
       stages:
-        - name: cargo test
-          script: cargo test --locked
-        - name: Offline author semantics
+        - name: Pinned toolchain and formatting
           script: |
             set -eu
-            if ! command -v python3 >/dev/null 2>&1; then
-              apt-get update
-              apt-get install -y --no-install-recommends python3
-            fi
-            cargo build --locked
+            rustup toolchain install 1.100.1 --profile minimal
+            rustup component add --toolchain 1.100.1 rustfmt
+            cargo +1.100.1 fmt --all -- --check
+        - name: cargo test
+          script: cargo +1.100.1 test --locked
+        - name: Offline author gates
+          script: |
+            set -eu
+            apt-get update
+            apt-get install -y --no-install-recommends python3 python3-venv
+            python3 -m venv .ci-venv
+            .ci-venv/bin/python -m pip install --disable-pip-version-check -r requirements-ci.txt
+            cargo +1.100.1 build --locked
             export TBLGEN="$PWD/target/debug/tblgen"
-            python3 scripts/test_author_rows.py
-            python3 scripts/test_author_relations.py
-            python3 scripts/test_author_unpivot_rows.py
-            python3 scripts/test_author_preview_results.py
+            .ci-venv/bin/python scripts/check_author.py
 
 "$":
   tag_push:
@@ -27,29 +30,40 @@
       docker:
         image: messense/cargo-zigbuild@sha256:3abe26afb5537ea225c223c6790c1bf056271ef51ea52d2c4e343c569c8f129a
       stages:
+        - name: Pinned toolchain and formatting
+          script: |
+            set -eu
+            rustup toolchain install 1.100.1 --profile minimal
+            rustup component add --toolchain 1.100.1 rustfmt
+            cargo +1.100.1 fmt --all -- --check
         - name: Check release version and test
           script: |
             set -eu
-            version=$(cargo pkgid --package tblgen | sed 's/.*[#@]//')
+            version=$(cargo +1.100.1 pkgid --package tblgen | sed 's/.*[#@]//')
             test "$CNB_BRANCH" = "v$version" || { echo "Expected tag v$version" >&2; exit 1; }
-            cargo test --locked
+            cargo +1.100.1 test --locked
         - name: Build and smoke test
           script: |
             set -eu
             mkdir dist
             stem="tblgen-$CNB_BRANCH"
-            rustup target add x86_64-unknown-linux-musl x86_64-pc-windows-gnu aarch64-apple-darwin
-            cargo zigbuild --locked --release --target x86_64-unknown-linux-musl
+            rustup target add --toolchain 1.100.1 x86_64-unknown-linux-musl x86_64-pc-windows-gnu aarch64-apple-darwin
+            cargo +1.100.1 zigbuild --locked --release --target x86_64-unknown-linux-musl
             cp target/x86_64-unknown-linux-musl/release/tblgen "dist/$stem-linux-amd64"
+            apt-get update
+            apt-get install -y --no-install-recommends python3 python3-venv
+            python3 -m venv .ci-venv
+            .ci-venv/bin/python -m pip install --disable-pip-version-check -r requirements-ci.txt
+            export TBLGEN="$PWD/dist/$stem-linux-amd64"
+            .ci-venv/bin/python scripts/check_author.py
             tmp=$(mktemp -d)
             "dist/$stem-linux-amd64" gen examples/budget.spec.json -o "$tmp/budget.tbl"
             "dist/$stem-linux-amd64" check "$tmp/budget.tbl"
-            MACOSX_DEPLOYMENT_TARGET=11.0 cargo zigbuild --locked --release --target aarch64-apple-darwin
+            MACOSX_DEPLOYMENT_TARGET=11.0 cargo +1.100.1 zigbuild --locked --release --target aarch64-apple-darwin
             cp target/aarch64-apple-darwin/release/tblgen "dist/$stem-macos-arm64"
-            apt-get update
-            apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix python3
+            apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix
             python3 scripts/test_launcher.py
-            CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc-posix cargo build --locked --release --target x86_64-pc-windows-gnu
+            CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc-posix cargo +1.100.1 build --locked --release --target x86_64-pc-windows-gnu
             cp target/x86_64-pc-windows-gnu/release/tblgen.exe "dist/$stem-windows-amd64.exe"
             python3 scripts/package_skill.py "$CNB_BRANCH" dist
             cd dist
