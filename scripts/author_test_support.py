@@ -1,6 +1,7 @@
 """Compiler selection and reproducible identities for the Python author gates."""
 
 import hashlib
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,51 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def decode_json(data):
+    """Keep JSON decimal numbers exact and reject ambiguous/non-JSON input."""
+    def invalid_constant(value):
+        raise ValueError(f"non-finite JSON constant: {value}")
+
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON object key")
+            result[key] = value
+        return result
+
+    return json.loads(data, parse_float=Decimal, parse_constant=invalid_constant,
+                      object_pairs_hook=unique_keys)
+
+
+def encode_json(value, level=0):
+    """Write JSON numbers without sending Decimal through float or quoted text.
+
+    Containers and Decimal need recursion; ordinary scalar encoding and string
+    escaping remain the standard library encoder's responsibility.
+    """
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("non-finite JSON decimal")
+        return str(value)
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        parts = []
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("JSON object keys must be strings")
+            parts.append("  " * (level + 1) + json.dumps(key, ensure_ascii=False, allow_nan=False)
+                         + ": " + encode_json(item, level + 1))
+        return "{\n" + ",\n".join(parts) + "\n" + "  " * level + "}"
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return "[]"
+        return ("[\n" + ",\n".join("  " * (level + 1) + encode_json(item, level + 1) for item in value)
+                + "\n" + "  " * level + "]")
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
 def resolve_binary(value):

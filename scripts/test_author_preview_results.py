@@ -1,6 +1,7 @@
 """Verify that the read-only engine gate cannot hide ordering or duplicate rows."""
 from collections import Counter
 from contextlib import redirect_stdout
+from decimal import Decimal
 import io
 import json
 import os
@@ -160,6 +161,49 @@ class PreviewResults(unittest.TestCase):
                     self.assertTrue(item["matches"])
                     self.assertEqual(item["raw_columns"], raw_columns)
                     self.assertEqual(item["actual"], raw_rows)
+
+
+    def test_json_decimal_boundaries_survive_preview_and_report_roundtrip(self):
+        controls = (
+            ("N", "100000000000000.02", "100000000000000.01", False),
+            ("N", "100000000000000.010", "100000000000000.01", True),
+            ("I", "9007199254740993.0", "9007199254740992", False),
+            ("I", "9007199254740993.0", "9007199254740993", True),
+            ("I", "9007199254740992.5", "9007199254740992.5", False),
+        )
+        for kind, actual, expected, passes in controls:
+            with self.subTest(kind=kind, actual=actual, expected=expected), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                fields = [preview.out("amount", kind)]
+                if kind == "N":
+                    fields[0].update(length=18, decimal=2)
+                # Raw JSON tokens are handwritten: constructing the fixture via
+                # float or via the codec under test would hide the regression.
+                row_response = ('{"ok":true,"result":{"columns":[{"name":"amount"}],"rows":[['
+                                + actual + ']]}}')
+                responses = [subprocess.CompletedProcess([], 0, json.dumps({"ok": True, "result": {
+                    "sql": "SELECT amt FROM pg_catalog.pg_namespace WHERE amt IS NOT NULL"}})),
+                    subprocess.CompletedProcess([], 0, row_response)]
+                with patch.object(preview, "tbl", side_effect=[{"nodes": []}, {}, {}]), \
+                        patch.object(preview, "RUN", "preview-launcher"), \
+                        patch.object(preview.subprocess, "run", side_effect=responses):
+                    item = preview.run_case(work, sources(work), "filter", [], fields,
+                                            [(Decimal(expected),)])
+                self.assertEqual(item["matches"], passes)
+                report_path = work / "report.json"
+                preview.write(report_path, item)
+                restored = json.loads(report_path.read_text(), parse_float=Decimal)
+                self.assertEqual(restored["actual"][0][0], Decimal(actual))
+                self.assertEqual(restored["expected"][0][0], Decimal(expected))
+                self.assertNotIsInstance(restored["actual"][0][0], str)
+                self.assertEqual(restored["matches"], passes)
+
+    def test_decimal_null_and_scalar_contracts_remain_distinct(self):
+        result = self.result(["b", "a"], [[1, Decimal("0.1")]], [(1, 0.1)])
+        self.assertTrue(result["matches"])
+        for invalid in (Decimal("NaN"), Decimal("Infinity"), True, "0.1"):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(self.result(["b", "a"], [[1, invalid]], [(1, 0.1)])["matches"])
 
 
 class CaseManifest(unittest.TestCase):

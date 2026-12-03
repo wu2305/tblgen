@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 import author_test_support
-from author_test_support import file_identity, source_identity
+from author_test_support import decode_json, encode_json, file_identity, source_identity
 
 
 MODELS = {"daily": 42, "channel": 5}
@@ -35,48 +35,8 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def decode_json(data):
-    def invalid_constant(value):
-        raise ValueError(f"non-finite JSON constant: {value}")
-
-    def unique_keys(pairs):
-        result = {}
-        for key, value in pairs:
-            require(key not in result, "duplicate JSON object key")
-            result[key] = value
-        return result
-
-    return json.loads(data, parse_float=Decimal, parse_constant=invalid_constant, object_pairs_hook=unique_keys)
-
-
 def read_json(path):
     return decode_json(Path(path).read_text(encoding="utf-8"))
-
-
-def encode_json(value, level=0):
-    """Serialize exact JSON decimals without converting them through float.
-
-    Only JSON containers and Decimal need special handling. Ordinary scalar
-    values and string keys use the standard encoder, including its escaping.
-    """
-    if isinstance(value, Decimal):
-        require(value.is_finite(), "non-finite JSON decimal")
-        return str(value)
-    if isinstance(value, dict):
-        if not value:
-            return "{}"
-        parts = []
-        for key, item in value.items():
-            require(isinstance(key, str), "JSON object keys must be strings")
-            parts.append("  " * (level + 1) + json.dumps(key, ensure_ascii=False, allow_nan=False)
-                         + ": " + encode_json(item, level + 1))
-        return "{\n" + ",\n".join(parts) + "\n" + "  " * level + "}"
-    if isinstance(value, list):
-        if not value:
-            return "[]"
-        return ("[\n" + ",\n".join("  " * (level + 1) + encode_json(item, level + 1) for item in value)
-                + "\n" + "  " * level + "]")
-    return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
 def write_json(path, value):

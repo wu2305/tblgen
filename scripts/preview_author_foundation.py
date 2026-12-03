@@ -11,6 +11,7 @@ Copy author_test_support.py alongside this script when replaying from a bundle.
 """
 from collections import Counter
 from datetime import datetime, timezone
+from decimal import Decimal
 import json
 import math
 import os
@@ -21,7 +22,7 @@ import sys
 import tempfile
 
 import author_test_support
-from author_test_support import file_identity, resolve_binary, source_identity
+from author_test_support import decode_json, encode_json, file_identity, resolve_binary, source_identity
 
 TBLGEN = os.environ.get("TBLGEN")
 RUN = os.environ.get("SUCCSYNC_RUN")
@@ -39,22 +40,24 @@ OFFLINE_CASE_NAMES = (
 )
 VALUE_COMPARISON_POLICY = (
     "NULL is distinct from every scalar. C requires JSON strings. I/N accept JSON "
-    "integers and finite floats with exact numeric equality (1 equals 1.0); I values "
+    "integers and finite decimals with exact numeric equality (1 equals 1.0); I values "
     "must be integral. Booleans, numeric strings, containers, and other declared "
-    "types are rejected. No rounding or tolerance is applied. Returned column "
+    "types are rejected. JSON decimals are parsed and reported without float rounding. "
+    "Direct Python float expectations use their JSON decimal representation. "
+    "No rounding or tolerance is applied. Returned column "
     "metadata is retained verbatim; this is not a full engine type/precision check."
 )
 
 
 def write(path, obj):
-    path.write_text(json.dumps(obj, ensure_ascii=False, indent=2))
+    path.write_text(encode_json(obj), encoding="utf-8")
 
 
 def tbl(*argv):
     p = subprocess.run([resolve_binary(TBLGEN), *argv], text=True, capture_output=True)
     if p.returncode:
         raise RuntimeError(p.stderr)
-    return json.loads(p.stdout)
+    return decode_json(p.stdout)
 
 
 def field(name, kind="I"):
@@ -335,7 +338,7 @@ def run_case(work, defs, name, steps, fields, expected):
             item[flag] = {"exit": r.returncode, "error": "no JSON envelope"}
             continue
         try:
-            envelope = json.loads(r.stdout)
+            envelope = decode_json(r.stdout)
         except (ValueError, TypeError):
             item[flag] = {"exit": r.returncode, "error": "invalid JSON envelope"}
             continue
@@ -405,13 +408,16 @@ def compare_rows(result, fields, expected):
             if type(value) is not str:
                 raise ValueError("C requires a JSON string or NULL")
             return ("string", value)
-        if type(value) not in (int, float):
+        if type(value) not in (int, float, Decimal):
             raise ValueError("I/N requires a JSON number or NULL, not a boolean or string")
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError("I/N requires finite numbers")
-        if kind == "I" and isinstance(value, float) and not value.is_integer():
+        number = Decimal(str(value)) if type(value) is float else Decimal(value)
+        if not number.is_finite():
+            raise ValueError("I/N requires finite numbers")
+        if kind == "I" and number != number.to_integral_value():
             raise ValueError("I requires an integral number")
-        return ("number", value)
+        return ("number", number)
 
     idx = [cols.index(name) for name in wanted]
     try:
