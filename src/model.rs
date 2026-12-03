@@ -1022,8 +1022,10 @@ fn scan_bracket_refs(exp: &str, mut visit: impl FnMut(BracketRef)) {
                 j += 1;
             }
             if j == b.len() {
-                i += 1;
-                continue;
+                // The remaining suffix has no unescaped closing bracket,
+                // so it cannot contain another complete identifier. Do not
+                // rescan it from each later '[' (quadratic on bad input).
+                break;
             }
             // 切片端点来自 ASCII 括号，保留标识符中的完整 UTF-8 字符。
             name.push_str(&exp[start..j]);
