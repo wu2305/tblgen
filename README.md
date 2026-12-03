@@ -61,6 +61,8 @@ DSL 根据已读取字段声明处理逻辑名中的点号或 `=`，例如 `dail
 
 Ods 的 `--source-*` 属于源 DbTable，`--table/--schema/--datasource` 属于目标模型，源目标可以使用同一数据源。旧版本可显式传 `--version 4.0.0`。`new script` 根据最终 `-o` 位置寻找项目；无法定位且没有 `--script-out`/`--no-script` 时会报错。
 
+`new script --script-name <名称>` 可指定脚本名，缺省为 `md5(--table)`；`--script-out` 指定脚本文件位置，不能与 `--no-script` 同用。全部可选参数以 `tblgen --help` 为准。
+
 ### 存量反解与验证范围
 
 `decompile` 优先生成可编辑 nodes，并以受限 `wire` 提示保留已支持的保存表示；真实冲突或未知内容仍保真回退。stderr JSON 给出 rawNode/archive 的原因和位置，stdout 的规格结构不变。不要通过删除未知属性来强迫 typed 反解。

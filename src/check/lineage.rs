@@ -11,9 +11,10 @@ use crate::model::{cite, field_eq, ptr_escape, Diag};
 /// no global by-alias shortcut: a lineage claim pointing outside the actual
 /// predecessor is unverifiable and skipped rather than guessed. Node types
 /// whose fields are pivot/remap-born or self-declared are exempt from the
-/// inputField check. `originalNode` is checked on EVERY kind as a warning:
-/// it must name a root source node (ModelTable/DbTable/FileInput/Sql/
-/// Script), since computed values and remapped fields carry no origin.
+/// inputField check. On EVERY kind, a nonempty `originalNode` that does not
+/// name an existing effective node alias produces a warning. Alias existence
+/// alone does not prove that the named node created the field; creation-policy
+/// inference and faithful decompilation enforce their own separate contracts.
 pub(super) fn check_lineage(diags: &mut Vec<Diag>, nodes: &serde_json::Map<String, Value>) {
     // node types whose output fields are not name-inheriting graph reads
     const NOT_NAME_INHERITING: [&str; 12] = [
