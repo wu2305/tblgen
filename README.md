@@ -31,6 +31,8 @@ tblgen check projects/P
 
 `check` 接受目录：在项目目录（含 `data/`）内会解析模型引用和脚本路径，核对字段沿袭和 Script 节点与脚本 `fieldsInfo` 的字段名，并检查 `.action.ts` 规则。带 `dataFlow` 的 Ods 也会检查。已知未完成脚本会报告 `warn.script.placeholder`，依赖模型会报告 `warn.ref.script.placeholder`；警告不改变成功退出码。它只做离线校验，不能证明数据库、SQL 或脚本实际运行成功。
 
+目录扫描会跟随目录符号链接；每个显式目录参数内，同一实际目录只扫描一次，指回祖先的循环返回 I/O 诊断和退出码 2。排序与串并行结果一致，显式重复的文件或目录参数仍分别处理。
+
 ### 作者接口
 
 从上游模型和固定输出合同生成单表加工时可使用 `tblgen author gen model.author.json -o target.tbl`。通过 `author schema` 查询语法，`author explain` 检查列绑定与类型，`author spec` 查看 lowered spec。参见[作者格式](docs/author.md)及[完整合成样例](examples/orders.author.json)。

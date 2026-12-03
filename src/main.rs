@@ -10,6 +10,7 @@
 //! JSON results on stdout; human diagnostics on stderr.
 
 use std::env;
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -53,6 +54,8 @@ USAGE:
 
 check: a directory expands to every .tbl and .action.ts below it. Inside a
 project (a directory with data/), model references and scripts are resolved.
+Directory links are followed once per explicit argument; ancestor cycles
+are reported as I/O errors. Explicit repeated file arguments are retained.
 --exclude skips everything under a path (e.g. platform scripts you do not own).
 --jobs N checks files with N worker threads (default: up to 4, i.e.
 available parallelism capped at 4; 1 disables); an explicit N above 4 is
@@ -265,39 +268,84 @@ fn entry_is_dir(path: &Path, file_type: fs::FileType) -> io::Result<bool> {
 
 /// Expand directories in sorted depth-first order, retaining discovery errors.
 /// Hidden directories and node_modules are skipped when found during traversal.
+/// Follow directory links once per explicit argument; report ancestor cycles.
 fn expand_dirs(args: &[String], exclude: &[PathBuf]) -> Vec<CheckTarget> {
     fn walk(dir: &Path, exclude: &[PathBuf], out: &mut Vec<CheckTarget>) {
-        let entries = match fs::read_dir(dir) {
-            Ok(entries) => entries,
-            Err(error) => {
-                out.push(CheckTarget::DiscoveryError {
-                    path: dir.to_path_buf(),
-                    error,
-                });
-                return;
-            }
-        };
-        for (path, file_type) in directory_entries(dir, entries, out) {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            match file_type.and_then(|ty| entry_is_dir(&path, ty)) {
-                Ok(true) => {
-                    if !name.starts_with('.')
-                        && name != "node_modules"
-                        && !is_excluded(&path, exclude)
+        enum Pending {
+            Directory(PathBuf),
+            Entry(PathBuf, io::Result<fs::FileType>),
+            Leave(PathBuf),
+        }
+
+        let mut visited = HashSet::new();
+        let mut ancestors = HashSet::new();
+        let mut pending = vec![Pending::Directory(dir.to_path_buf())];
+        while let Some(next) = pending.pop() {
+            match next {
+                Pending::Leave(identity) => {
+                    ancestors.remove(&identity);
+                }
+                Pending::Directory(path) => {
+                    let identity = match fs::canonicalize(&path) {
+                        Ok(identity) => identity,
+                        Err(error) => {
+                            out.push(CheckTarget::DiscoveryError { path, error });
+                            continue;
+                        }
+                    };
+                    if ancestors.contains(&identity) {
+                        out.push(CheckTarget::DiscoveryError {
+                            path,
+                            error: io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "directory symlink cycle detected",
+                            ),
+                        });
+                        continue;
+                    }
+                    if !visited.insert(identity.clone()) {
+                        continue;
+                    }
+                    let entries = match fs::read_dir(&path) {
+                        Ok(entries) => entries,
+                        Err(error) => {
+                            out.push(CheckTarget::DiscoveryError { path, error });
+                            continue;
+                        }
+                    };
+                    ancestors.insert(identity.clone());
+                    pending.push(Pending::Leave(identity));
+                    // Reverse only the work stack; observable order remains sorted DFS.
+                    for (entry, file_type) in directory_entries(&path, entries, out)
+                        .into_iter()
+                        .rev()
                     {
-                        walk(&path, exclude, out);
+                        pending.push(Pending::Entry(entry, file_type));
                     }
                 }
-                Ok(false) => {
-                    if (name.ends_with(".tbl") || name.ends_with(".action.ts"))
-                        && !is_excluded(&path, exclude)
-                    {
-                        out.push(CheckTarget::File(path.display().to_string()));
-                    }
-                }
-                Err(error) => {
-                    if !is_excluded(&path, exclude) {
-                        out.push(CheckTarget::DiscoveryError { path, error });
+                Pending::Entry(path, file_type) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    match file_type.and_then(|ty| entry_is_dir(&path, ty)) {
+                        Ok(true) => {
+                            if !name.starts_with('.')
+                                && name != "node_modules"
+                                && !is_excluded(&path, exclude)
+                            {
+                                pending.push(Pending::Directory(path));
+                            }
+                        }
+                        Ok(false) => {
+                            if (name.ends_with(".tbl") || name.ends_with(".action.ts"))
+                                && !is_excluded(&path, exclude)
+                            {
+                                out.push(CheckTarget::File(path.display().to_string()));
+                            }
+                        }
+                        Err(error) => {
+                            if !is_excluded(&path, exclude) {
+                                out.push(CheckTarget::DiscoveryError { path, error });
+                            }
+                        }
                     }
                 }
             }
