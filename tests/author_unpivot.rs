@@ -107,3 +107,55 @@ fn pivot_grain_requires_distinct_literal_labels_and_a_visible_key() {
         .iter()
         .any(|d| d.rule == "warn.author.grain"));
 }
+
+fn decimal_mapping(token: &str, precision: i64, scale: i64) -> (Value, Snapshot) {
+    let (mut doc, snapshot) = example();
+    let value: Value = serde_json::from_str(token).unwrap();
+    let output = json!({"name":"n","dbfield":"n","dataType":"N",
+        "length":precision,"decimal":scale,"isDimension":false});
+    doc["output"] = json!([output]);
+    doc["steps"] = json!([{"op":"unpivot","keep":[],"columns":[output],
+        "rows":[[{"literal":value,"dataType":"N"}]],"emptyGroups":"keep"}]);
+    (doc, snapshot)
+}
+
+#[test]
+fn exact_nonzero_decimals_cannot_bypass_unpivot_precision_checks() {
+    // 10^-324 underflows in f64; 5 * 10^-324 does not. Both exceed N(1,0).
+    let underflow = format!("0.{}1", "0".repeat(323));
+    let neighbor = format!("0.{}5", "0".repeat(323));
+    for token in [&underflow, &neighbor] {
+        let (doc, snapshot) = decimal_mapping(token, 324, 324);
+        if let Err(err) = compile(&doc, &snapshot) {
+            panic!("rejected lossless decimal {token}: {err:?}");
+        }
+    }
+    for token in [
+        underflow.clone(),
+        format!("-{underflow}"),
+        neighbor.clone(),
+        format!("-{neighbor}"),
+        "0.001".into(),
+        "1.0".into(),
+    ] {
+        let (doc, snapshot) = decimal_mapping(&token, 1, 0);
+        let err = compile(&doc, &snapshot)
+            .err()
+            .unwrap_or_else(|| panic!("accepted nonzero decimal {token} as N(1,0)"));
+        assert_eq!(err.rule, "author.precision", "{token}: {err:?}");
+        assert_eq!(err.path, "/steps/0/rows/0/0", "{token}: {err:?}");
+    }
+}
+
+#[test]
+fn exact_zero_and_null_keep_the_unpivot_numeric_exception() {
+    let long_zero = format!("0.{}", "0".repeat(324));
+    for (precision, scale) in [(1, 0), (2, 2)] {
+        for token in ["0", "-0", "0.0", "-0.0", "null", &long_zero] {
+            let (doc, snapshot) = decimal_mapping(token, precision, scale);
+            if let Err(err) = compile(&doc, &snapshot) {
+                panic!("rejected {token} as N({precision},{scale}): {err:?}");
+            }
+        }
+    }
+}
