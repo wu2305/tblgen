@@ -9,22 +9,18 @@ reading the compiler's explain output or generated intermediate operations.
 from collections import Counter
 import copy
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile
 
 from author_row_oracle import WireRows
-
-ROOT = Path(__file__).resolve().parents[1]
+from author_test_support import ROOT, compiler_command, report_compiler
 
 
 def compile_doc(work, doc, success=True):
     author = work / "mapping.author.json"
     author.write_text(json.dumps(doc, ensure_ascii=False))
-    binary = os.environ.get("TBLGEN")
-    command = [binary] if binary else ["cargo", "run", "--quiet", "--locked", "--"]
-    proc = subprocess.run([*command, "author", "gen", str(author)], cwd=ROOT,
+    proc = subprocess.run([*compiler_command(), "author", "gen", str(author)], cwd=ROOT,
                           capture_output=True, text=True)
     if success:
         assert proc.returncode == 0, proc.stderr
@@ -82,6 +78,7 @@ def check_derived_strings(work, fields, rows):
 
 
 def main():
+    report_compiler()
     key = field("station")
     reading = field("reading]raw", "N", length=14, decimal=2)
     price = field("price", "N", length=12, decimal=2)
