@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stdout
 from copy import deepcopy
+from decimal import Decimal
 import io
 import json
 from pathlib import Path
@@ -64,6 +65,36 @@ class Fixture:
     def save(self):
         preview.write_json(self.manifest_path, self.manifest)
 
+    def numeric_sample(self, kind, actual_token, expected_token):
+        """Write raw JSON number tokens, without either parser constructing them."""
+        field = self.manifest["models"]["channel"]["fields"][0]
+        field["dataType"] = kind
+        if kind == "N":
+            field.update(length=18, decimal=2)
+        for case in self.manifest["cases"]:
+            if case["model"] != "channel":
+                continue
+            name = preview.case_id(case).replace("/", "-")
+            fields = preview.expected_fields(self.manifest, case)
+            path = Path(case["compiled"]["path"])
+            model = preview.read_json(path)
+            model["dataFlow"]["nodes"]["out"]["fields"] = fields
+            preview.write_json(path, model)
+            case["compiled"] = preview.file_identity(path)
+            result = self.response_result(name, "rows")
+            result["columns"] = fields
+            if case["variant"] == "original":
+                raw = ('{"ok":true,"result":{"columns":' + json.dumps(fields)
+                       + ',"rows":[[' + actual_token + ',1,2,3,4]]}}')
+                (self.responses / name / "rows.stdout").write_text(raw, encoding="utf-8")
+                expected = self.root / "expected.json"
+                expected.write_text('{"scope":"exact numeric JSON tokens","rows":[['
+                                    + expected_token + ',1,2,3,4]]}', encoding="utf-8")
+                case["expected_rows"] = preview.file_identity(expected)
+            else:
+                self.response(name, "rows", result)
+        self.save()
+
     def run(self, extra=()):
         output = self.root / "report"
         terminal = io.StringIO()
@@ -84,6 +115,26 @@ class HotelManifestTests(unittest.TestCase):
         for value in ('{"cases": [], "cases": []}', '{"number": NaN}', '{"number": Infinity}'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 preview.decode_json(value)
+
+    def test_exact_decimal_json_roundtrip_keeps_numbers_and_escapes_strings(self):
+        raw = ('{"small":1e-1000,"money":100000000000000.01,"large":9007199254740993.0,'
+               '"literal":"100000000000000.01","nested":[true,null,"\\n\\\"\\\\",0.10]}')
+        expected = json.loads(raw, parse_float=Decimal)
+        decoded = preview.decode_json(raw)
+        self.assertEqual(decoded, expected)
+        self.assertIsInstance(decoded["money"], Decimal)
+        encoded = preview.encode_json(decoded)
+        restored = json.loads(encoded, parse_float=Decimal)
+        self.assertEqual(restored, expected)
+        self.assertIsInstance(restored["money"], Decimal)
+        self.assertEqual(restored["small"], Decimal("1e-1000"))
+        self.assertEqual(restored["large"], Decimal("9007199254740993.0"))
+
+    def test_serializer_rejects_nonfinite_decimal_and_float_values(self):
+        for value in (Decimal("NaN"), Decimal("sNaN"), Decimal("Infinity"), Decimal("-Infinity"),
+                      float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                preview.encode_json({"rows": [[value]]})
 
     def test_example_has_exact_scope_and_explicit_synthetic_mapping(self):
         manifest = preview.read_json(EXAMPLE)
@@ -175,6 +226,40 @@ class HotelComparisonTests(unittest.TestCase):
 
 
 class HotelRunnerTests(unittest.TestCase):
+    def test_exact_decimal_sample_controls_reach_the_full_report_without_rounding(self):
+        controls = [
+            ("N", "100000000000000.02", "100000000000000.01", False),
+            ("N", "100000000000000.01", "100000000000000.01", True),
+            ("N", "100000000000000.020", "100000000000000.02", True),
+            ("I", "9007199254740993.0", "9007199254740992", False),
+            ("I", "9007199254740993.0", "9007199254740993", True),
+            ("I", "9007199254740992.5", "9007199254740992", False),
+            ("I", "9007199254740992.5", "9007199254740992.5", False),
+            ("N", "9007199254740992.5", "9007199254740992", False),
+        ]
+        for kind, actual, expected, passes in controls:
+            with self.subTest(kind=kind, actual=actual, expected=expected), tempfile.TemporaryDirectory() as tmp:
+                fixture = Fixture(Path(tmp))
+                fixture.numeric_sample(kind, actual, expected)
+                code, report, _ = fixture.run()
+                self.assertEqual(code, 0 if passes else 1)
+                self.assertIs(report["preview_passed"], passes)
+                self.assertFalse(report["closed"])
+                item = report["cases"]["original/channel"]
+                self.assertEqual(item["sample_values"]["status"], "passed" if passes else "failed")
+                self.assertTrue(report["cases"]["dev-aligned/channel"]["preview_passed"])
+                self.assertEqual(item["raw_rows"][0][0], Decimal(actual))
+                self.assertEqual(item["sample_values"]["expected_rows"][0][0], Decimal(expected))
+                # Independently parse the report as exact JSON numbers: dumping
+                # Decimal through float or as a quoted string must fail here.
+                restored = json.loads((fixture.root / "report/report.json").read_text(encoding="utf-8"),
+                                      parse_float=Decimal)["cases"]["original/channel"]
+                self.assertIsInstance(restored["raw_rows"][0][0], Decimal)
+                self.assertEqual(restored["raw_rows"][0][0], Decimal(actual))
+                self.assertEqual(restored["sample_values"]["expected_rows"][0][0], Decimal(expected))
+                self.assertEqual(Path(item["rows_preview"]["stdout"]["path"]).read_bytes(),
+                                 (fixture.responses / "original-channel/rows.stdout").read_bytes())
+
     def test_manifest_only_does_not_read_placeholder_inputs_or_claim_preview(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "manifest-check"

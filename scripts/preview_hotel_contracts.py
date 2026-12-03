@@ -10,6 +10,7 @@ import argparse
 from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timezone
+from decimal import Decimal
 import json
 import math
 import os
@@ -45,17 +46,42 @@ def decode_json(data):
             result[key] = value
         return result
 
-    return json.loads(data, parse_constant=invalid_constant, object_pairs_hook=unique_keys)
+    return json.loads(data, parse_float=Decimal, parse_constant=invalid_constant, object_pairs_hook=unique_keys)
 
 
 def read_json(path):
     return decode_json(Path(path).read_text(encoding="utf-8"))
 
 
+def encode_json(value, level=0):
+    """Serialize exact JSON decimals without converting them through float.
+
+    Only JSON containers and Decimal need special handling. Ordinary scalar
+    values and string keys use the standard encoder, including its escaping.
+    """
+    if isinstance(value, Decimal):
+        require(value.is_finite(), "non-finite JSON decimal")
+        return str(value)
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        parts = []
+        for key, item in value.items():
+            require(isinstance(key, str), "JSON object keys must be strings")
+            parts.append("  " * (level + 1) + json.dumps(key, ensure_ascii=False, allow_nan=False)
+                         + ": " + encode_json(item, level + 1))
+        return "{\n" + ",\n".join(parts) + "\n" + "  " * level + "}"
+    if isinstance(value, list):
+        if not value:
+            return "[]"
+        return ("[\n" + ",\n".join("  " * (level + 1) + encode_json(item, level + 1) for item in value)
+                + "\n" + "  " * level + "]")
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
 def write_json(path, value):
     path = Path(path)
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
-                    encoding="utf-8")
+    path.write_text(encode_json(value) + "\n", encoding="utf-8")
     path.chmod(0o600)
 
 
@@ -211,7 +237,8 @@ def compare_sample(rows, fields, expectation):
             or not expectation["scope"].strip() or not isinstance(expected, list)):
         return {"status": "failed", "reason": "expected rows require a nonempty scope and rows list"}
     if any(field["dataType"] not in ("C", "D", "I", "N") for field in fields):
-        return {"status": "unverified", "reason": "sample comparison does not support a declared dataType"}
+        return {"status": "unverified", "reason": "sample comparison does not support a declared dataType",
+                "scope": expectation["scope"], "expected_rows": expected}
 
     def tagged(value, kind):
         if value is None:
@@ -219,9 +246,14 @@ def compare_sample(rows, fields, expectation):
         if kind in ("C", "D"):
             require(type(value) is str, "C/D sample values must be strings or NULL")
             return ("string", value)
-        require(type(value) in (int, float) and (type(value) is int or math.isfinite(value)),
-                "I/N sample values must be finite numbers or NULL, never bool/text")
-        require(kind != "I" or type(value) is int or value.is_integer(), "I sample must be integral")
+        if type(value) is Decimal:
+            require(value.is_finite(), "I/N sample values must be finite numbers")
+            integral = value == value.to_integral_value()
+        else:
+            require(type(value) in (int, float) and (type(value) is int or math.isfinite(value)),
+                    "I/N sample values must be finite numbers or NULL, never bool/text")
+            integral = type(value) is int or value.is_integer()
+        require(kind != "I" or integral, "I sample must be integral")
         return ("number", value)
 
     def bag(values):
@@ -235,7 +267,8 @@ def compare_sample(rows, fields, expectation):
     try:
         matches = bag(rows) == bag(expected)
     except ValueError as error:
-        return {"status": "failed", "reason": str(error), "scope": expectation["scope"]}
+        return {"status": "failed", "reason": str(error), "scope": expectation["scope"],
+                "expected_rows": expected}
     return {"status": "passed" if matches else "failed", "scope": expectation["scope"],
             "expected_rows": expected, "policy": "exact typed multiset; multiplicity preserved; D is exact text"}
 
