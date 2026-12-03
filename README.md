@@ -89,6 +89,21 @@ Ods 的 `--source-*` 属于源 DbTable，`--table/--schema/--datasource` 属于�
 
 维护者可运行 `cargo test --locked` 和 `cargo build --release --locked --target <TARGET>`。交叉编译需要相应目标标准库和链接器；发布前在目标系统运行 `schema` 及 `gen → check` 冒烟测试。
 
+仓库通过 `rust-toolchain.toml` 固定 Rust 1.100.1 和 rustfmt。普通分支及发布标签都运行格式、Rust 和统一离线门禁；标签门禁直接测试待上传的 Linux 二进制。Linux/POSIX 上的本地复跑方式：
+
+```sh
+cargo fmt --all --check
+cargo test --locked
+cargo build --release --locked
+python3 -m venv .ci-venv
+.ci-venv/bin/python -m pip install -r requirements-ci.txt
+TBLGEN="$PWD/target/release/tblgen" .ci-venv/bin/python scripts/check_author.py
+```
+
+统一入口要求显式 `TBLGEN` 并打印二进制 SHA；无效路径或 Python `-O` 直接失败。它运行八套离线检查，包括独立 JSON Schema 校验、逐步行值解释器、预览验收负控，以及必须先取得真实拒读证据的权限检查。无法建立权限条件时失败，不以跳过断言视为通过。它不连接实际业务服务。
+
+十九项通用引擎预览与酒店原合同是两组验收。[酒店只读重放入口](docs/hotel-preview-acceptance.md) 固定日经营/渠道、原合同/DEV 对齐变体四项，保存原始响应、输入哈希和未验证状态；离线 mock 通过不能关闭酒店验收。
+
 三个平台二进制齐备后，用 `python3 scripts/package_skill.py <tag> <dist目录>` 生成技能包 zip（写入 dist 目录，已存在则拒绝覆盖）；它读取 `skill/tblgen/` 下的模板并按二进制实测 SHA-256 生成 `release.json` 清单。
 
 ## 按标签发布
