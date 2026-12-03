@@ -1,0 +1,2 @@
+# Independent Draft 7 validation of the public `tblgen author schema` output.
+jsonschema==4.26.0
