@@ -543,7 +543,10 @@ fn cmd_check(args: &[String]) -> ExitCode {
             "warnings": r.warnings.iter().map(|d| d.to_json()).collect::<Vec<_>>(),
         })).collect::<Vec<_>>()
     });
-    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    if let Err(message) = write_out(None, &out) {
+        eprintln!("tblgen: {}", message);
+        return ExitCode::from(2);
+    }
     if had_io_error {
         return ExitCode::from(2);
     }
@@ -563,13 +566,10 @@ fn cmd_schema(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
     let doc = schema_document();
-    match serde_json::to_string_pretty(&doc) {
-        Ok(s) => {
-            println!("{}", s);
-            ExitCode::SUCCESS
-        }
+    match write_out(None, &doc) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("tblgen: schema serialize: {}", e);
+            eprintln!("tblgen: {}", e);
             ExitCode::from(2)
         }
     }
