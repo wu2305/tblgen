@@ -5,7 +5,7 @@
 后续工作已按 [issue #50](https://cnb.cool/wu2305/tblgen/-/issues/50) 转到既有
 `devin/author-etl-checkpoint-20261203` 分支。下面的起步及早期节点记录属于历史证据；
 本轮修复、242 项 Rust 回归、两项干净小模型交付、酒店合成行值复验及外部阻塞，见
-[接续验证记录](author-checkpoint-validation.md)。当前真实引擎复验和远端推送仍未完成，不能沿用旧 PR 的状态认定 N7 已关闭。
+[接续验证记录](author-checkpoint-validation.md)。后续已推送接续分支并创建 PR #51。N7-A3 实机预览已完成，19 个基础场景及酒店 DEV 映射通过，原物理字段合同仍缺列。
 
 ## 基线与恢复
 
