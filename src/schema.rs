@@ -462,7 +462,11 @@ fn config_schema(ty: &str) -> Value {
 
 fn wire_schema(ty: Option<&str>) -> Value {
     let mut p = Map::new();
-    let presence = if ty.is_some() { json!({"enum": ["omit", "present"]}) } else { json!({"const": "present"}) };
+    let presence = if ty.is_some() {
+        json!({"enum": ["omit", "present"]})
+    } else {
+        json!({"const": "present"})
+    };
     p.insert("dimensions".into(), presence.clone());
     p.insert("measures".into(), presence);
     if matches!(ty, Some("Select" | "Output")) {
@@ -474,24 +478,42 @@ fn wire_schema(ty: Option<&str>) -> Value {
         }
     }
     let mut guards = Map::new();
-    for key in ["originalNode", "originalField"] { guards.insert(key.into(), str_s()); }
-    for key in ["length", "decimal"] { guards.insert(key.into(), int_s()); }
-    if ty.is_none() { guards.insert("inputField".into(), str_s()); }
+    for key in ["originalNode", "originalField"] {
+        guards.insert(key.into(), str_s());
+    }
+    for key in ["length", "decimal"] {
+        guards.insert(key.into(), int_s());
+    }
+    if ty.is_none() {
+        guards.insert("inputField".into(), str_s());
+    }
     let mut guards = obj(Value::Object(guards), &[]);
-    guards.as_object_mut().unwrap().insert("minProperties".into(), json!(1));
-    let scopes: &[&str] = if ty.is_some() { &["fields", "dimensions", "measures"] } else { &["dimensions", "measures"] };
+    guards
+        .as_object_mut()
+        .unwrap()
+        .insert("minProperties".into(), json!(1));
+    let scopes: &[&str] = if ty.is_some() {
+        &["fields", "dimensions", "measures"]
+    } else {
+        &["dimensions", "measures"]
+    };
     let mut omissions = Map::new();
     for scope in scopes {
-        omissions.insert((*scope).into(), json!({
-            "type": "object", "propertyNames": {"minLength": 1},
-            "additionalProperties": guards
-        }));
+        omissions.insert(
+            (*scope).into(),
+            json!({
+                "type": "object", "propertyNames": {"minLength": 1},
+                "additionalProperties": guards
+            }),
+        );
     }
     p.insert("fieldOmissions".into(), obj(Value::Object(omissions), &[]));
     if ty == Some("Select") {
         p.insert("stepOrigins".into(), json!({"const": "omit"}));
         let mut arrays = Map::new();
-        for scope in scopes { arrays.insert((*scope).into(), strarr()); }
+        for scope in scopes {
+            arrays.insert((*scope).into(), strarr());
+        }
         p.insert("fieldInputNodes".into(), obj(Value::Object(arrays), &[]));
     }
     obj(Value::Object(p), &[])

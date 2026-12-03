@@ -71,7 +71,10 @@ fn ancestor_links_report_cycles_once_without_repeating_files() {
     for (file, name) in files[..2].iter().zip(["a", "b"]) {
         assert_eq!(file["file"], sandbox.0.join(name).to_str().unwrap());
         assert_eq!(file["errors"][0]["rule"], "io");
-        assert!(file["errors"][0]["message"].as_str().unwrap().contains("cycle"));
+        assert!(file["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cycle"));
     }
     assert_eq!(files[2]["scope"], "dataflow");
     assert!(files[2]["errors"].as_array().unwrap().is_empty());
@@ -95,7 +98,10 @@ fn repeated_directory_aliases_are_visited_once_per_explicit_argument() {
     assert_eq!(check.status.code(), Some(0), "{:?}", check);
     let report: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
     assert_eq!(report["files"].as_array().unwrap().len(), 1);
-    assert_eq!(report["files"][0]["file"], scan.join("a/model.tbl").to_str().unwrap());
+    assert_eq!(
+        report["files"][0]["file"],
+        scan.join("a/model.tbl").to_str().unwrap()
+    );
 
     // Explicit repeated arguments retain their original meaning.
     for path in [&scan, &scan.join("a/model.tbl")] {
@@ -105,7 +111,12 @@ fn repeated_directory_aliases_are_visited_once_per_explicit_argument() {
         assert_eq!(report["files"].as_array().unwrap().len(), 2);
     }
 
-    let excluded = run(&["check", scan.to_str().unwrap(), "--exclude", target.to_str().unwrap()]);
+    let excluded = run(&[
+        "check",
+        scan.to_str().unwrap(),
+        "--exclude",
+        target.to_str().unwrap(),
+    ]);
     assert_eq!(excluded.status.code(), Some(0), "{:?}", excluded);
     let report: serde_json::Value = serde_json::from_slice(&excluded.stdout).unwrap();
     assert!(report["files"].as_array().unwrap().is_empty());

@@ -72,7 +72,10 @@ pub fn parse_fields(s: &str, allow_inherit: bool) -> Result<Vec<FieldReq>, Strin
         }
         let ty = seg.get(1).map(|t| t.to_uppercase()).unwrap_or_default();
         if seg.len() < 2 || !FIELD_TYPES.contains(&ty.as_str()) || seg[0].is_empty() {
-            return Err(format!("bad field {:?}: expected name[=dbfield]:TYPE[:length[.decimal]][:m]", part));
+            return Err(format!(
+                "bad field {:?}: expected name[=dbfield]:TYPE[:length[.decimal]][:m]",
+                part
+            ));
         }
         // `显示名=dbfield`: the name users see, and the physical column
         let (name, dbfield) = match seg[0].split_once('=') {
@@ -97,9 +100,14 @@ pub fn parse_fields(s: &str, allow_inherit: bool) -> Result<Vec<FieldReq>, Strin
                 is_dim = false;
             } else if let Some((l, d)) = extra.split_once('.') {
                 length = l.parse().map_err(|_| format!("bad length in {:?}", part))?;
-                decimal = Some(d.parse().map_err(|_| format!("bad decimal in {:?}", part))?);
+                decimal = Some(
+                    d.parse()
+                        .map_err(|_| format!("bad decimal in {:?}", part))?,
+                );
             } else {
-                length = extra.parse().map_err(|_| format!("bad length in {:?}", part))?;
+                length = extra
+                    .parse()
+                    .map_err(|_| format!("bad length in {:?}", part))?;
             }
         }
         if ty == "N" && decimal.is_none() && !is_dim {
@@ -201,12 +209,15 @@ pub fn ods_spec(
     if let Some(schema) = source_schema {
         config["dbSchema"] = json!(schema);
     }
-    let mut spec = wrap(c, vec![
-        json!({"key":"source", "type":"DbTable", "alias":"源表",
+    let mut spec = wrap(
+        c,
+        vec![
+            json!({"key":"source", "type":"DbTable", "alias":"源表",
                "config":config, "fields":fields}),
-        json!({"key":"out", "type":"Output", "alias":"模型输出", "inputs":["source"],
+            json!({"key":"out", "type":"Output", "alias":"模型输出", "inputs":["source"],
                "wire":{"fields":"omit", "dimensions":"omit", "measures":"omit"}}),
-    ]);
+        ],
+    );
     spec["properties"]["modelDataType"] = json!("Ods");
     spec["properties"]["extractTableName"] = json!(c.table);
     spec["properties"]["modifyDbTableEnabled"] = json!(true);
@@ -234,7 +245,15 @@ pub fn read_input(reference: &str, disk: &Path) -> Result<Input, String> {
     let text = std::fs::read_to_string(disk).map_err(|e| format!("{}: {}", disk.display(), e))?;
     let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("{}: invalid JSON: {}", disk.display(), e))?;
-    let keep = ["name", "dbfield", "dataType", "length", "decimal", "isDimension", "desc"];
+    let keep = [
+        "name",
+        "dbfield",
+        "dataType",
+        "length",
+        "decimal",
+        "isDimension",
+        "desc",
+    ];
     let mut fields = Vec::new();
     for k in ["dimensions", "measures"] {
         for f in v.get(k).and_then(Value::as_array).into_iter().flatten() {
@@ -256,7 +275,11 @@ pub fn read_input(reference: &str, disk: &Path) -> Result<Input, String> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "input".into());
-    Ok(Input { reference: reference.to_string(), alias, fields })
+    Ok(Input {
+        reference: reference.to_string(),
+        alias,
+        fields,
+    })
 }
 
 /// `--input [alias=]reference`. An explicit alias keeps two models with
@@ -281,11 +304,16 @@ pub fn input_reference(value: &str) -> Result<(Option<String>, String), String> 
 /// Script and Ods definitions continue to use `parse_fields` unchanged.
 pub fn parse_dsl_fields(value: &str, inputs: &[Input]) -> Result<Vec<FieldReq>, String> {
     let mut fields = Vec::new();
-    for part in value.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+    for part in value
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
         let (_, literal) = input_field_candidates(inputs, part, None, false);
         let mut interpretations = literal.len();
         let mut chosen = (!literal.is_empty()).then(|| FieldReq::Inherit {
-            name: part.to_string(), dbfield: None,
+            name: part.to_string(),
+            dbfield: None,
         });
         let mut bad_physical_name = None;
         if let Some((selector, dbfield)) = part.rsplit_once('=') {
@@ -295,7 +323,8 @@ pub fn parse_dsl_fields(value: &str, inputs: &[Input]) -> Result<Vec<FieldReq>, 
                 interpretations += candidates.len();
                 if !candidates.is_empty() {
                     chosen = Some(FieldReq::Inherit {
-                        name: selector.to_string(), dbfield: Some(dbfield.to_uppercase()),
+                        name: selector.to_string(),
+                        dbfield: Some(dbfield.to_uppercase()),
                     });
                 }
             } else if !candidates.is_empty() {
@@ -438,7 +467,9 @@ pub fn dsl_spec_with_joins(
     }
     for (i, input) in inputs.iter().enumerate() {
         if input.alias.trim().is_empty()
-            || inputs[..i].iter().any(|other| field_eq(&input.alias, &other.alias))
+            || inputs[..i]
+                .iter()
+                .any(|other| field_eq(&input.alias, &other.alias))
         {
             return Err(format!(
                 "input alias {:?} is empty or duplicated; use --input alias=reference",
@@ -455,7 +486,12 @@ pub fn dsl_spec_with_joins(
         None if inputs.len() == 1 => {
             // These are already resolved field identities. Re-parsing their
             // names as selectors would misread a literal name such as a.id.
-            selected.extend(inputs[0].fields.iter().map(|field| (&inputs[0], field, None)));
+            selected.extend(
+                inputs[0]
+                    .fields
+                    .iter()
+                    .map(|field| (&inputs[0], field, None)),
+            );
         }
         None => return Err("--fields is required with multiple inputs".into()),
         Some(fields) => {
@@ -491,7 +527,10 @@ pub fn dsl_spec_with_joins(
     // Keep source identities separate from user-visible aliases so a model
     // named default.tbl cannot claim the output's wire id.
     let mut node_keys = std::collections::HashSet::from(["default".to_string()]);
-    let source_keys: Vec<_> = inputs.iter().map(|input| fresh_key(&input.alias, &mut node_keys)).collect();
+    let source_keys: Vec<_> = inputs
+        .iter()
+        .map(|input| fresh_key(&input.alias, &mut node_keys))
+        .collect();
     let join_key = fresh_key("join", &mut node_keys);
     let select_key = fresh_key("select", &mut node_keys);
     let output_key = fresh_key("out", &mut node_keys);
@@ -553,8 +592,10 @@ pub fn dsl_spec_with_joins(
             "config": {"joinConditions": conditions},
             "fields": jfields,
         }));
-        nodes.push(json!({"key": select_key, "type": "Select", "alias": "列加工",
-                          "inputs": [join_key]}));
+        nodes.push(
+            json!({"key": select_key, "type": "Select", "alias": "列加工",
+                          "inputs": [join_key]}),
+        );
         select_key
     } else {
         // a Select's fields follow its input; unselected fields are dropped
@@ -595,7 +636,8 @@ fn resolve_input_field<'a>(
     require_qualified: bool,
 ) -> Result<(usize, &'a Value), String> {
     let value = value.trim();
-    let (has_qualifier, candidates) = input_field_candidates(inputs, value, default_input, require_qualified);
+    let (has_qualifier, candidates) =
+        input_field_candidates(inputs, value, default_input, require_qualified);
     if require_qualified && !has_qualifier {
         return Err(format!(
             "join field {:?} must be qualified as alias.field with more than two inputs",
@@ -606,9 +648,15 @@ fn resolve_input_field<'a>(
         [(input, field)] => Ok((*input, &inputs[*input].fields[*field])),
         [] => Err(format!("field {:?} is not in its input model(s)", value)),
         many => {
-            let sources: Vec<_> = many.iter().map(|(input, field)| {
-                format!("alias {:?}, field {:?}", inputs[*input].alias, inputs[*input].fields[*field]["name"])
-            }).collect();
+            let sources: Vec<_> = many
+                .iter()
+                .map(|(input, field)| {
+                    format!(
+                        "alias {:?}, field {:?}",
+                        inputs[*input].alias, inputs[*input].fields[*field]["name"]
+                    )
+                })
+                .collect();
             Err(format!(
                 "field {:?} is ambiguous across {:?}; qualify it as alias.field or choose distinct input aliases",
                 value, sources
@@ -633,7 +681,9 @@ fn input_field_candidates(
             }
             has_qualifier = true;
             for (field_index, field) in input.fields.iter().enumerate() {
-                if field.get("name").and_then(Value::as_str)
+                if field
+                    .get("name")
+                    .and_then(Value::as_str)
                     .is_some_and(|name| field_eq(name, value[at + 1..].trim()))
                 {
                     candidates.push((input_index, field_index));
@@ -649,7 +699,11 @@ fn input_field_candidates(
                 continue;
             }
             for (field_index, field) in input.fields.iter().enumerate() {
-                if field.get("name").and_then(Value::as_str).is_some_and(|name| field_eq(name, value)) {
+                if field
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| field_eq(name, value))
+                {
                     let candidate = (input_index, field_index);
                     if !candidates.contains(&candidate) {
                         candidates.push(candidate);
@@ -668,7 +722,11 @@ fn bracket_name(name: &str) -> String {
 /// Preserve the user's join order. Each directed table pair is one edge;
 /// subsequent edges must attach a new right input to the existing left
 /// relation. Repeated edges append clauses (AND), never extra joins.
-fn join_conditions(inputs: &[Input], conditions: &[String], join_type: &str) -> Result<Vec<Value>, String> {
+fn join_conditions(
+    inputs: &[Input],
+    conditions: &[String],
+    join_type: &str,
+) -> Result<Vec<Value>, String> {
     if conditions.is_empty() {
         return Err("multiple inputs need --join-on, e.g. left.KEY=right.KEY".into());
     }
@@ -711,7 +769,10 @@ fn join_conditions(inputs: &[Input], conditions: &[String], join_type: &str) -> 
         let left_field = &inputs[left_index].fields[left_field_index];
         let right_field = &inputs[right_index].fields[right_field_index];
         if left_index == right_index {
-            return Err(format!("join condition {:?} must connect two different inputs", condition));
+            return Err(format!(
+                "join condition {:?} must connect two different inputs",
+                condition
+            ));
         }
         let clause = json!({
             "leftExp": format!("{}.{}", bracket_name(&inputs[left_index].alias),
@@ -720,7 +781,10 @@ fn join_conditions(inputs: &[Input], conditions: &[String], join_type: &str) -> 
             "rightExp": format!("{}.{}", bracket_name(&inputs[right_index].alias),
                 bracket_name(right_field["name"].as_str().unwrap_or(""))),
         });
-        if let Some((_, _, clauses)) = edges.iter_mut().find(|(l, r, _)| *l == left_index && *r == right_index) {
+        if let Some((_, _, clauses)) = edges
+            .iter_mut()
+            .find(|(l, r, _)| *l == left_index && *r == right_index)
+        {
             if clauses.contains(&clause) {
                 return Err(format!("duplicate --join-on condition {:?}", condition));
             }
@@ -747,8 +811,10 @@ fn join_conditions(inputs: &[Input], conditions: &[String], join_type: &str) -> 
                 inputs[left].alias, inputs[right].alias
             ));
         }
-        out.push(json!({"leftTable":inputs[left].alias, "rightTable":inputs[right].alias,
-            "joinType":join_type, "clauses":clauses}));
+        out.push(
+            json!({"leftTable":inputs[left].alias, "rightTable":inputs[right].alias,
+            "joinType":join_type, "clauses":clauses}),
+        );
     }
     if joined.len() != inputs.len() {
         return Err("join conditions do not connect every input".into());
@@ -902,20 +968,38 @@ function onProcessData(context: IDataFlowScriptNodeContext): DbTableInfo | any[]
 
 /// Script skeleton. `transform` reads one upstream input; otherwise a
 /// placeholder that previews the field structure and fails at run time.
-pub fn script_source(transform: bool, cn: &str, physical: &str, note: &str, fields: &[FieldReq]) -> String {
-    let mut template = if transform { TRANSFORM_TMPL } else { PLACEHOLDER_TMPL };
+pub fn script_source(
+    transform: bool,
+    cn: &str,
+    physical: &str,
+    note: &str,
+    fields: &[FieldReq],
+) -> String {
+    let mut template = if transform {
+        TRANSFORM_TMPL
+    } else {
+        PLACEHOLDER_TMPL
+    };
     let mut source = String::with_capacity(template.len());
     // Consume only the template. Encoded values can themselves contain placeholder text.
     while let Some((prefix, marker)) = template.split_once("{{") {
-        let (slot, rest) = marker.split_once("}}").expect("unclosed script template slot");
+        let (slot, rest) = marker
+            .split_once("}}")
+            .expect("unclosed script template slot");
         let value = match slot {
             "title_comment" => ts_block_comment(cn),
             "table_comment" => ts_block_comment(physical),
             "note_comment" => ts_block_comment(note),
             "fields" => fields_ts(fields),
-            "error_string" if transform => ts_string(&format!("{physical} 未连线：请将上游模型连到本脚本节点")),
-            "error_string" => ts_string(&format!("占位模型未接入：{physical} 数据来源确认后补齐加工")),
-            "transform_error_string" => ts_string(&format!("转换模板未实现：{physical} 请补齐映射与写出逻辑")),
+            "error_string" if transform => {
+                ts_string(&format!("{physical} 未连线：请将上游模型连到本脚本节点"))
+            }
+            "error_string" => ts_string(&format!(
+                "占位模型未接入：{physical} 数据来源确认后补齐加工"
+            )),
+            "transform_error_string" => {
+                ts_string(&format!("转换模板未实现：{physical} 请补齐映射与写出逻辑"))
+            }
             "written_prefix_string" => ts_string(&format!("{physical} 写出 ")),
             _ => unreachable!("unknown script template slot: {slot}"),
         };
@@ -934,7 +1018,9 @@ pub fn md5_hex(input: &[u8]) -> String {
         9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
         15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
     ];
-    let k: Vec<u32> = (0..64).map(|i| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32).collect();
+    let k: Vec<u32> = (0..64)
+        .map(|i| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32)
+        .collect();
     let mut msg = input.to_vec();
     let bit_len = (input.len() as u64).wrapping_mul(8);
     msg.push(0x80);
@@ -942,9 +1028,13 @@ pub fn md5_hex(input: &[u8]) -> String {
         msg.push(0);
     }
     msg.extend_from_slice(&bit_len.to_le_bytes());
-    let (mut a0, mut b0, mut c0, mut d0) = (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
+    let (mut a0, mut b0, mut c0, mut d0) =
+        (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
     for chunk in msg.chunks(64) {
-        let m: Vec<u32> = chunk.chunks(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect();
+        let m: Vec<u32> = chunk
+            .chunks(4)
+            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+            .collect();
         let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
         for i in 0..64 {
             let (f, g) = match i / 16 {
@@ -964,7 +1054,11 @@ pub fn md5_hex(input: &[u8]) -> String {
         c0 = c0.wrapping_add(c);
         d0 = d0.wrapping_add(d);
     }
-    [a0, b0, c0, d0].iter().flat_map(|w| w.to_le_bytes()).map(|b| format!("{:02x}", b)).collect()
+    [a0, b0, c0, d0]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .map(|b| format!("{:02x}", b))
+        .collect()
 }
 
 #[cfg(test)]
@@ -984,7 +1078,10 @@ mod tests {
             let (header, body) = source.split_once("*/").unwrap();
             assert!(header.contains("标题 * /\n{physical} {{table_comment}}"));
             assert!(header.contains("表\"\\\n🙂 * / {note} {{fields}}"));
-            assert_eq!(header.contains("说明 * /\n{fields} {{error_string}}"), !transform);
+            assert_eq!(
+                header.contains("说明 * /\n{fields} {{error_string}}"),
+                !transform
+            );
             assert!(body.starts_with("\n\nlet fieldsInfo"));
 
             let (_, error) = body.split_once("throw new Error(").unwrap();
@@ -999,11 +1096,16 @@ mod tests {
             if transform {
                 let (_, missing_input) = body.rsplit_once("throw new Error(").unwrap();
                 let (missing_input, _) = missing_input.split_once(");\n").unwrap();
-                assert_eq!(serde_json::from_str::<String>(missing_input).unwrap(),
-                    format!("{physical} 未连线：请将上游模型连到本脚本节点"));
+                assert_eq!(
+                    serde_json::from_str::<String>(missing_input).unwrap(),
+                    format!("{physical} 未连线：请将上游模型连到本脚本节点")
+                );
                 let (_, log) = body.rsplit_once("console.info(").unwrap();
                 let (prefix, _) = log.split_once(" + written").unwrap();
-                assert_eq!(serde_json::from_str::<String>(prefix).unwrap(), format!("{physical} 写出 "));
+                assert_eq!(
+                    serde_json::from_str::<String>(prefix).unwrap(),
+                    format!("{physical} 写出 ")
+                );
             }
             assert_eq!(crate::script::declared_fields(&source)["DEMO"], name);
         }
@@ -1013,24 +1115,45 @@ mod tests {
     fn md5_matches_reference() {
         assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
         assert_eq!(md5_hex(b"ods_demo"), "83273f6cc051e0131565a2508ce53779");
-        assert_eq!(md5_hex("中文".as_bytes()), "a7bac2239fcdcb3a067903d8077c4a07");
+        assert_eq!(
+            md5_hex("中文".as_bytes()),
+            "a7bac2239fcdcb3a067903d8077c4a07"
+        );
     }
 
     #[test]
     fn field_shorthand() {
         let f = parse_fields("m:C:7, amt:N:18.4:m, n:N:m, d:D", false).unwrap();
-        let v: Vec<Value> = f.into_iter().map(|x| match x { FieldReq::Explicit(v) => v, _ => panic!() }).collect();
+        let v: Vec<Value> = f
+            .into_iter()
+            .map(|x| match x {
+                FieldReq::Explicit(v) => v,
+                _ => panic!(),
+            })
+            .collect();
         assert_eq!(v[0]["length"], json!(7));
-        assert_eq!((v[1]["decimal"].clone(), v[1]["isDimension"].clone()), (json!(4), json!(false)));
-        assert_eq!((v[2]["length"].clone(), v[2]["decimal"].clone()), (json!(18), json!(2)));
+        assert_eq!(
+            (v[1]["decimal"].clone(), v[1]["isDimension"].clone()),
+            (json!(4), json!(false))
+        );
+        assert_eq!(
+            (v[2]["length"].clone(), v[2]["decimal"].clone()),
+            (json!(18), json!(2))
+        );
         assert_eq!(v[3]["length"], json!(0));
         assert!(parse_fields("x", false).is_err());
         let v = match &parse_fields("统计年月=stat_month:C:7", false).unwrap()[0] {
             FieldReq::Explicit(v) => v.clone(),
             _ => panic!(),
         };
-        assert_eq!((v["name"].clone(), v["dbfield"].clone()), (json!("统计年月"), json!("STAT_MONTH")));
-        assert!(parse_fields("统计年月:C:7", false).is_err(), "Chinese name needs an explicit dbfield");
+        assert_eq!(
+            (v["name"].clone(), v["dbfield"].clone()),
+            (json!("统计年月"), json!("STAT_MONTH"))
+        );
+        assert!(
+            parse_fields("统计年月:C:7", false).is_err(),
+            "Chinese name needs an explicit dbfield"
+        );
         assert!(parse_fields("a=1x:C", false).is_err());
         assert!(matches!(
             parse_fields("x", true).unwrap()[0],

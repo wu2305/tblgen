@@ -125,7 +125,10 @@ fn locate_abs(abs: PathBuf) -> Option<Located> {
         let name = d.file_name()?.to_string_lossy();
         if !is_app_dir(&name) && d.join("data").is_dir() {
             let rel = abs.strip_prefix(d).ok()?;
-            let rel: Vec<String> = rel.iter().map(|s| s.to_string_lossy().into_owned()).collect();
+            let rel: Vec<String> = rel
+                .iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect();
             return Some(Located {
                 projects_root: d.parent()?.to_path_buf(),
                 platform_path: format!("/{}/{}", name, rel.join("/")),
@@ -138,7 +141,11 @@ fn locate_abs(abs: PathBuf) -> Option<Located> {
 
 /// Project name of a platform path (`/DEV/data/...` -> `DEV`).
 pub fn project_name(platform_path: &str) -> &str {
-    platform_path.trim_start_matches('/').split('/').next().unwrap_or("")
+    platform_path
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or("")
 }
 
 fn parent_path(p: &str) -> &str {
@@ -152,7 +159,11 @@ fn parent_path(p: &str) -> &str {
 /// Join and normalise `.`/`..` segments (FilenameUtils#resolvePath).
 fn resolve_path(base: &str, rel: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
-    let joined = if rel.starts_with('/') { rel.to_string() } else { format!("{}/{}", base, rel) };
+    let joined = if rel.starts_with('/') {
+        rel.to_string()
+    } else {
+        format!("{}/{}", base, rel)
+    };
     for seg in joined.split('/') {
         match seg {
             "" | "." => {}
@@ -199,7 +210,12 @@ pub fn resolve_reference(from_file: &str, reference: &str) -> Option<String> {
             "tapp" => return parent_app_path(from_dir).map(|a| format!("{}{}", a, end)),
             other => other,
         };
-        return Some(format!("/{}/{}{}", project_name(from_file), module_path, end));
+        return Some(format!(
+            "/{}/{}{}",
+            project_name(from_file),
+            module_path,
+            end
+        ));
     }
     Some(resolve_path(from_dir, reference))
 }
@@ -232,7 +248,10 @@ pub(crate) enum ScriptSource {
 pub(crate) fn read_script(projects_root: &Path, project: &str, script_name: &str) -> ScriptSource {
     let mut errors = Vec::new();
     // Prefer readable TypeScript source, falling back to the compiled script.
-    for path in script_candidates(projects_root, project, script_name).into_iter().rev() {
+    for path in script_candidates(projects_root, project, script_name)
+        .into_iter()
+        .rev()
+    {
         match std::fs::read_to_string(&path) {
             Ok(text) => return ScriptSource::Found(text),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -253,13 +272,31 @@ mod tests {
     #[test]
     fn resolves_platform_reference_forms() {
         let from = "/P/data/tables/a/b/x.tbl";
-        assert_eq!(resolve_reference(from, "../ods/y.tbl").unwrap(), "/P/data/tables/a/ods/y.tbl");
-        assert_eq!(resolve_reference(from, "y.tbl").unwrap(), "/P/data/tables/a/b/y.tbl");
-        assert_eq!(resolve_reference(from, "$DATA:/m/y.tbl").unwrap(), "/P/data/tables/m/y.tbl");
-        assert_eq!(resolve_reference(from, "$APP:/s.app/data/y.tbl").unwrap(), "/P/app/s.app/data/y.tbl");
-        assert_eq!(resolve_reference(from, "/Q/data/tables/y.tbl").unwrap(), "/Q/data/tables/y.tbl");
+        assert_eq!(
+            resolve_reference(from, "../ods/y.tbl").unwrap(),
+            "/P/data/tables/a/ods/y.tbl"
+        );
+        assert_eq!(
+            resolve_reference(from, "y.tbl").unwrap(),
+            "/P/data/tables/a/b/y.tbl"
+        );
+        assert_eq!(
+            resolve_reference(from, "$DATA:/m/y.tbl").unwrap(),
+            "/P/data/tables/m/y.tbl"
+        );
+        assert_eq!(
+            resolve_reference(from, "$APP:/s.app/data/y.tbl").unwrap(),
+            "/P/app/s.app/data/y.tbl"
+        );
+        assert_eq!(
+            resolve_reference(from, "/Q/data/tables/y.tbl").unwrap(),
+            "/Q/data/tables/y.tbl"
+        );
         let in_app = "/P/app/s.app/data/x.tbl";
-        assert_eq!(resolve_reference(in_app, "$TAPP:/data/y.tbl").unwrap(), "/P/app/s.app/data/y.tbl");
+        assert_eq!(
+            resolve_reference(in_app, "$TAPP:/data/y.tbl").unwrap(),
+            "/P/app/s.app/data/y.tbl"
+        );
     }
 
     #[test]

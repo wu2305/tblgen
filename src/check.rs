@@ -29,7 +29,12 @@ pub struct CheckReport {
 impl CheckReport {
     fn from_diags(file: String, scope: &str, diags: Vec<Diag>) -> Self {
         let (warnings, errors) = diags.into_iter().partition(Diag::is_warning);
-        Self { file, scope: scope.into(), errors, warnings }
+        Self {
+            file,
+            scope: scope.into(),
+            errors,
+            warnings,
+        }
     }
 }
 
@@ -41,8 +46,14 @@ pub fn check_file(path: &Path) -> Result<CheckReport, (String, i32)> {
     let file = path.display().to_string();
     let text = fs::read_to_string(path).map_err(|e| (format!("{}: {}", file, e), 2))?;
     if file.ends_with(".action.ts") {
-        let at = crate::project::locate(path).map(|l| l.platform_path).unwrap_or_else(|| file.clone());
-        return Ok(CheckReport::from_diags(file, "script", crate::script::check_script(&at, &text)));
+        let at = crate::project::locate(path)
+            .map(|l| l.platform_path)
+            .unwrap_or_else(|| file.clone());
+        return Ok(CheckReport::from_diags(
+            file,
+            "script",
+            crate::script::check_script(&at, &text),
+        ));
     }
     // tolerate an optional UTF-8 BOM on JSON reads
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -388,8 +399,6 @@ fn check_fields(diags: &mut Vec<Diag>, node: &Value, base: &str, key: &str, filt
     }
 }
 
-
-
 fn check_data_type_domain(diags: &mut Vec<Diag>, value: &str, path: &str, spec: bool) {
     const MODEL_TYPES: [char; 10] = ['C', 'N', 'I', 'D', 'T', 'P', 'M', 'X', 'J', 'U'];
     let mut chars = value.chars();
@@ -512,7 +521,12 @@ fn check_select_type_overrides(
             continue;
         };
         let mut pred_types: HashMap<String, char> = HashMap::new();
-        for f in pred.get("fields").and_then(Value::as_array).into_iter().flatten() {
+        for f in pred
+            .get("fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             let Some(name) = f.get("name").and_then(Value::as_str) else {
                 continue;
             };
@@ -530,7 +544,12 @@ fn check_select_type_overrides(
         }
 
         let mut refactored: HashMap<String, char> = HashMap::new();
-        for step in node.get("steps").and_then(Value::as_array).into_iter().flatten() {
+        for step in node
+            .get("steps")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             if step.get("type").and_then(Value::as_str) != Some("Refactor") {
                 continue;
             }
@@ -650,7 +669,14 @@ fn check_select_type_overrides(
 /// `fields` array: dimensions/measures mirrors may overlap it normally.
 fn check_primary_output_duplicates(diags: &mut Vec<Diag>, node: &Value, base: &str, ty: &str) {
     const QUERY_PROJECTION_TYPES: [&str; 9] = [
-        "Select", "Join", "Union", "Agg", "Distinct", "RowToCol", "ColToRow", "Snapshot",
+        "Select",
+        "Join",
+        "Union",
+        "Agg",
+        "Distinct",
+        "RowToCol",
+        "ColToRow",
+        "Snapshot",
         "SubProcess",
     ];
     if !QUERY_PROJECTION_TYPES.contains(&ty) {
@@ -861,7 +887,15 @@ fn check_arity_and_type_rules(
         match ty {
             "Join" => {
                 check_join_conditions(diags, node, &base, infos, n);
-                projection::check_direct_inputs(diags, nodes_obj, key, node, &base, &info.inputs, true);
+                projection::check_direct_inputs(
+                    diags,
+                    nodes_obj,
+                    key,
+                    node,
+                    &base,
+                    &info.inputs,
+                    true,
+                );
             }
             "Union" => check_union(diags, node, &base, infos, n),
             "Agg" => agg::check_agg(diags, nodes_obj, key, node, &base, &info.inputs),
@@ -875,7 +909,15 @@ fn check_arity_and_type_rules(
                     ));
                 }
                 if ty == "ColToRow" {
-                    projection::check_direct_inputs(diags, nodes_obj, key, node, &base, &info.inputs, false);
+                    projection::check_direct_inputs(
+                        diags,
+                        nodes_obj,
+                        key,
+                        node,
+                        &base,
+                        &info.inputs,
+                        false,
+                    );
                 }
             }
             "DbTable" => {
@@ -1977,7 +2019,11 @@ fn check_select_steps(
                 diags.push(warn(
                     format!("{}/fields", spath),
                     "step.fields.empty",
-                    &src(cite::SELECT_NODE, "150", "DwDataFlowNodeContributor_select#doCompileQuery"),
+                    &src(
+                        cite::SELECT_NODE,
+                        "150",
+                        "DwDataFlowNodeContributor_select#doCompileQuery",
+                    ),
                     format!("{} step has no fields operand; the platform skips it", ty),
                 ));
             }
@@ -2259,11 +2305,17 @@ fn check_select_steps(
                 output_declared = farr.iter().any(|f| {
                     f.get("hidden").and_then(Value::as_bool) != Some(true)
                         && !skipped_field(f)
-                        && f.get("name").and_then(Value::as_str).is_some_and(|n| field_eq(n, nm))
-                        && f.get("exp").and_then(Value::as_str).is_some_and(|e| !e.trim().is_empty())
+                        && f.get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|n| field_eq(n, nm))
+                        && f.get("exp")
+                            .and_then(Value::as_str)
+                            .is_some_and(|e| !e.trim().is_empty())
                 });
             }
-            let missing = current.as_ref().is_some_and(|tracked| !tracked.contains(nm));
+            let missing = current
+                .as_ref()
+                .is_some_and(|tracked| !tracked.contains(nm));
             if output_declared && missing {
                 let d = &mut diags[*diag_index];
                 d.rule = "field.mismatch".to_string();
@@ -2458,7 +2510,10 @@ fn check_top_level(
             &src(cite::DATAFLOW_CTX, "173", "DwDataFlowContext#initNodes"),
             "dataFlow has no node with id \"default\"; running the model fails with err.dataflow.nooutput",
         ));
-    } else if nodes_obj.get("default").and_then(|n| n.get("type")).and_then(Value::as_str)
+    } else if nodes_obj
+        .get("default")
+        .and_then(|n| n.get("type"))
+        .and_then(Value::as_str)
         .is_some_and(|t| t != "Output")
     {
         diags.push(warn(
@@ -2498,7 +2553,11 @@ pub fn check_references(tbl: &Value, at: &crate::project::Located) -> Vec<Diag> 
                     continue;
                 }
                 let path = format!("{}/moduleTablePath", base);
-                let source = src(cite::DWTABLE_NODE, "50", "DwDataFlowNodeContributor_dwtable#initNode");
+                let source = src(
+                    cite::DWTABLE_NODE,
+                    "50",
+                    "DwDataFlowNodeContributor_dwtable#initNode",
+                );
                 if project_on_disk(&target) {
                     diags.push(err(
                         path,
@@ -2511,12 +2570,18 @@ pub fn check_references(tbl: &Value, at: &crate::project::Located) -> Vec<Diag> 
                         path,
                         "ref.modelTable.unverifiable",
                         &source,
-                        format!("{:?} resolves to {} in a project that is not on disk", r, target),
+                        format!(
+                            "{:?} resolves to {} in a project that is not on disk",
+                            r, target
+                        ),
                     ));
                 }
             }
             Some("Script") => {
-                let Some(name) = node.get("scriptName").and_then(Value::as_str).filter(|s| !s.is_empty())
+                let Some(name) = node
+                    .get("scriptName")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
                 else {
                     continue;
                 };
@@ -2527,8 +2592,15 @@ pub fn check_references(tbl: &Value, at: &crate::project::Located) -> Vec<Diag> 
                         diags.push(err(
                             format!("{}/scriptName", base),
                             "ref.script.missing",
-                            &src(cite::SCRIPT_NODE, "205", "DwDataFlowNodeContributor_script#getScript"),
-                            format!("script /{}/data/script/{}.action(.ts) does not exist", project, name),
+                            &src(
+                                cite::SCRIPT_NODE,
+                                "205",
+                                "DwDataFlowNodeContributor_script#getScript",
+                            ),
+                            format!(
+                                "script /{}/data/script/{}.action(.ts) does not exist",
+                                project, name
+                            ),
                         ));
                         continue;
                     }
@@ -2540,7 +2612,11 @@ pub fn check_references(tbl: &Value, at: &crate::project::Located) -> Vec<Diag> 
                         diags.push(err(
                             format!("{}/scriptName", base),
                             "ref.script.unreadable",
-                            &src(cite::SCRIPT_NODE, "205", "DwDataFlowNodeContributor_script#getScript"),
+                            &src(
+                                cite::SCRIPT_NODE,
+                                "205",
+                                "DwDataFlowNodeContributor_script#getScript",
+                            ),
                             format!("无法读取脚本文件。{}", details.join("、")),
                         ));
                         continue;
@@ -2557,14 +2633,23 @@ pub fn check_references(tbl: &Value, at: &crate::project::Located) -> Vec<Diag> 
                             format!("{}/scriptName", base),
                             "ref.script.placeholder",
                             &script,
-                            format!("referenced script {} is unfinished: {}", script, readiness.message),
+                            format!(
+                                "referenced script {} is unfinished: {}",
+                                script, readiness.message
+                            ),
                         ));
                     }
                 }
                 // the runner takes field names from the script (onProcessFields);
                 // a node that names a dbfield differently is out of sync
                 let declared = crate::script::declared_fields(&text);
-                for (i, f) in node.get("fields").and_then(Value::as_array).into_iter().flatten().enumerate() {
+                for (i, f) in node
+                    .get("fields")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
                     let (Some(db), Some(fname)) = (
                         f.get("dbfield").and_then(Value::as_str),
                         f.get("name").and_then(Value::as_str),

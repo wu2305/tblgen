@@ -29,17 +29,30 @@ fn select_type_spec(select_data_type: &str, steps: Value) -> Value {
 fn datatype_domain_rejects_long_names_and_warns_unknown_single_codes() {
     let invalid = select_type_spec("INVALID", json!([]));
     let (_, diags) = generate_with_diagnostics(&invalid);
-    assert!(diags.iter().any(|d| d.rule == "field.dataType.domain" && !d.is_warning()), "{:?}", rules(&diags));
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.rule == "field.dataType.domain" && !d.is_warning()),
+        "{:?}",
+        rules(&diags)
+    );
 
     let unknown = select_type_spec("Z", json!([]));
     let (_, diags) = generate_with_diagnostics(&unknown);
     assert_eq!(
-        diags.iter().filter(|d| d.rule == "warn.field.dataType.unknown").count(),
+        diags
+            .iter()
+            .filter(|d| d.rule == "warn.field.dataType.unknown")
+            .count(),
         1,
         "{:?}",
         rules(&diags)
     );
-    assert!(!diags.iter().any(|d| d.rule == "field.dataType.domain"), "{:?}", rules(&diags));
+    assert!(
+        !diags.iter().any(|d| d.rule == "field.dataType.domain"),
+        "{:?}",
+        rules(&diags)
+    );
 }
 
 #[test]
@@ -47,7 +60,13 @@ fn select_declared_type_without_refactor_warns_as_unconverted() {
     let spec = select_type_spec("N", json!([]));
     let (wire, diags) = generate_with_diagnostics(&spec);
     assert!(wire.is_some(), "{diags:?}");
-    assert!(diags.iter().any(|d| d.rule == "warn.field.type.unconverted"), "{:?}", rules(&diags));
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.rule == "warn.field.type.unconverted"),
+        "{:?}",
+        rules(&diags)
+    );
     let wire_diags = check(&wire.unwrap());
     let hit = wire_diags
         .iter()
@@ -66,7 +85,9 @@ fn refactor_datatype_is_a_real_conversion_and_suppresses_the_warning() {
     assert!(wire.is_some(), "{diags:?}");
     let wire_diags = check(&wire.unwrap());
     assert!(
-        !wire_diags.iter().any(|d| d.rule == "warn.field.type.unconverted"),
+        !wire_diags
+            .iter()
+            .any(|d| d.rule == "warn.field.type.unconverted"),
         "{wire_diags:?}"
     );
 }
@@ -85,7 +106,9 @@ fn calculated_expression_is_not_treated_as_a_plain_unconverted_projection() {
     assert!(wire.is_some(), "{diags:?}");
     let wire_diags = check(&wire.unwrap());
     assert!(
-        !wire_diags.iter().any(|d| d.rule == "warn.field.type.unconverted"),
+        !wire_diags
+            .iter()
+            .any(|d| d.rule == "warn.field.type.unconverted"),
         "{wire_diags:?}"
     );
 }
@@ -104,7 +127,9 @@ fn identity_expression_declared_numeric_still_warns_as_unconverted() {
     assert!(wire.is_some(), "{diags:?}");
     let wire_diags = check(&wire.unwrap());
     assert!(
-        wire_diags.iter().any(|d| d.rule == "warn.field.type.unconverted"),
+        wire_diags
+            .iter()
+            .any(|d| d.rule == "warn.field.type.unconverted"),
         "{wire_diags:?}"
     );
 }
@@ -115,7 +140,9 @@ fn json_and_other_are_platform_field_types() {
         let spec = select_type_spec(data_type, json!([]));
         let (_, diags) = generate_with_diagnostics(&spec);
         assert!(
-            !diags.iter().any(|d| d.rule == "warn.field.dataType.unknown"),
+            !diags
+                .iter()
+                .any(|d| d.rule == "warn.field.dataType.unknown"),
             "{data_type}: {:?}",
             rules(&diags)
         );

@@ -21,7 +21,9 @@ pub(crate) fn comment_end(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
     // ExpLexer#skipComment: line comments are `//`, not SQL `--`.
     if bytes.get(start) == Some(&b'/') && bytes.get(start + 1) == Some(&b'/') {
         let mut i = start + 2;
-        while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' { i += 1; }
+        while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+            i += 1;
+        }
         return Some((i, true));
     }
     if bytes.get(start) != Some(&b'/') || bytes.get(start + 1) != Some(&b'*') {
@@ -48,7 +50,10 @@ pub fn syntax_issue(expression: &str) -> Option<SyntaxIssue> {
     while i < bytes.len() {
         if let Some((end, closed)) = comment_end(bytes, i) {
             if !closed {
-                return Some(SyntaxIssue { offset: i, message: "unterminated block comment" });
+                return Some(SyntaxIssue {
+                    offset: i,
+                    message: "unterminated block comment",
+                });
             }
             i = end;
             continue;
@@ -81,7 +86,10 @@ pub fn syntax_issue(expression: &str) -> Option<SyntaxIssue> {
                     }
                 }
                 if !closed {
-                    return Some(SyntaxIssue { offset: start, message: "unterminated quoted string" });
+                    return Some(SyntaxIssue {
+                        offset: start,
+                        message: "unterminated quoted string",
+                    });
                 }
             }
             b'[' => {
@@ -101,11 +109,22 @@ pub fn syntax_issue(expression: &str) -> Option<SyntaxIssue> {
                     }
                 }
                 if !closed {
-                    return Some(SyntaxIssue { offset: start, message: "unterminated bracket identifier" });
+                    return Some(SyntaxIssue {
+                        offset: start,
+                        message: "unterminated bracket identifier",
+                    });
                 }
             }
-            b']' => return Some(SyntaxIssue { offset: i, message: "unexpected closing bracket" }),
-            b'(' | b'{' => { delimiters.push((bytes[i], i)); i += 1; }
+            b']' => {
+                return Some(SyntaxIssue {
+                    offset: i,
+                    message: "unexpected closing bracket",
+                })
+            }
+            b'(' | b'{' => {
+                delimiters.push((bytes[i], i));
+                i += 1;
+            }
             b')' | b'}' => {
                 let expected = if bytes[i] == b')' { b'(' } else { b'{' };
                 match delimiters.pop() {
@@ -114,13 +133,21 @@ pub fn syntax_issue(expression: &str) -> Option<SyntaxIssue> {
                         delimiters.push((open, pos));
                         return Some(SyntaxIssue {
                             offset: i,
-                            message: if bytes[i] == b')' { "unexpected closing parenthesis" } else { "unexpected closing brace" },
+                            message: if bytes[i] == b')' {
+                                "unexpected closing parenthesis"
+                            } else {
+                                "unexpected closing brace"
+                            },
                         });
                     }
                     None => {
                         return Some(SyntaxIssue {
                             offset: i,
-                            message: if bytes[i] == b')' { "unexpected closing parenthesis" } else { "unexpected closing brace" },
+                            message: if bytes[i] == b')' {
+                                "unexpected closing parenthesis"
+                            } else {
+                                "unexpected closing brace"
+                            },
                         });
                     }
                 }
@@ -131,14 +158,25 @@ pub fn syntax_issue(expression: &str) -> Option<SyntaxIssue> {
     }
     delimiters.first().map(|(open, offset)| SyntaxIssue {
         offset: *offset,
-        message: if *open == b'(' { "unclosed parenthesis" } else { "unclosed brace" },
+        message: if *open == b'(' {
+            "unclosed parenthesis"
+        } else {
+            "unclosed brace"
+        },
     })
 }
 
 fn inspect(value: Option<&Value>, path: String, spec: bool, diags: &mut Vec<Diag>) {
-    let Some(expression) = value.and_then(Value::as_str) else { return };
-    let Some(issue) = syntax_issue(expression) else { return };
-    let message = format!("{} at UTF-8 byte {} (lexical check only)", issue.message, issue.offset);
+    let Some(expression) = value.and_then(Value::as_str) else {
+        return;
+    };
+    let Some(issue) = syntax_issue(expression) else {
+        return;
+    };
+    let message = format!(
+        "{} at UTF-8 byte {} (lexical check only)",
+        issue.message, issue.offset
+    );
     diags.push(if spec {
         Diag::spec(path, "err.exp.syntax", message)
     } else {
@@ -147,33 +185,58 @@ fn inspect(value: Option<&Value>, path: String, spec: bool, diags: &mut Vec<Diag
 }
 
 fn inspect_node(node: &Value, path: &str, spec: bool, diags: &mut Vec<Diag>) {
-    if node.get("rawNode").is_some() { return; }
-    let Some(ty) = node.get("type").and_then(Value::as_str) else { return };
-    if !node_supported(ty) { return; }
+    if node.get("rawNode").is_some() {
+        return;
+    }
+    let Some(ty) = node.get("type").and_then(Value::as_str) else {
+        return;
+    };
+    if !node_supported(ty) {
+        return;
+    }
     for key in ["fields", "originalFields"] {
         if let Some(fields) = node.get(key).and_then(Value::as_array) {
             for (index, field) in fields.iter().enumerate() {
-                inspect(field.get("exp"), format!("{path}/{key}/{index}/exp"), spec, diags);
+                inspect(
+                    field.get("exp"),
+                    format!("{path}/{key}/{index}/exp"),
+                    spec,
+                    diags,
+                );
             }
         }
     }
     if ty == "Select" {
         if let Some(steps) = node.get("steps").and_then(Value::as_array) {
             for (index, step) in steps.iter().enumerate() {
-                if step.get("rawStep").is_some() { continue; }
+                if step.get("rawStep").is_some() {
+                    continue;
+                }
                 let (expression, suffix) = match step.get("type").and_then(Value::as_str) {
                     Some("Filter") => (step.get("filter"), "filter"),
                     Some("AddField") => (step.pointer("/addField/exp"), "addField/exp"),
-                    Some("TransformToCalculatedField") => (step.pointer("/transformFieldInfo/exp"), "transformFieldInfo/exp"),
+                    Some("TransformToCalculatedField") => (
+                        step.pointer("/transformFieldInfo/exp"),
+                        "transformFieldInfo/exp",
+                    ),
                     _ => continue,
                 };
-                inspect(expression, format!("{path}/steps/{index}/{suffix}"), spec, diags);
+                inspect(
+                    expression,
+                    format!("{path}/steps/{index}/{suffix}"),
+                    spec,
+                    diags,
+                );
             }
         }
     }
     let config = if spec { node.get("config") } else { Some(node) };
     if let Some(filter) = config.and_then(|c| c.get("filter")) {
-        let filter_prefix = if spec { format!("{path}/config/filter") } else { format!("{path}/filter") };
+        let filter_prefix = if spec {
+            format!("{path}/config/filter")
+        } else {
+            format!("{path}/filter")
+        };
         if let Some(clauses) = filter.get("clauses").and_then(Value::as_array) {
             for (clause_index, clause) in clauses.iter().enumerate() {
                 // ClauseFilterImpl#getFilterExp concatenates these members as
@@ -204,15 +267,34 @@ fn inspect_node(node: &Value, path: &str, spec: bool, diags: &mut Vec<Diag>) {
         }
     }
     if ty == "Join" {
-        let Some(conditions) = config.and_then(|c| c.get("joinConditions")).and_then(Value::as_array) else { return };
-        let prefix = if spec { format!("{path}/config/joinConditions") } else { format!("{path}/joinConditions") };
+        let Some(conditions) = config
+            .and_then(|c| c.get("joinConditions"))
+            .and_then(Value::as_array)
+        else {
+            return;
+        };
+        let prefix = if spec {
+            format!("{path}/config/joinConditions")
+        } else {
+            format!("{path}/joinConditions")
+        };
         for (index, condition) in conditions.iter().enumerate() {
             let condition_path = format!("{prefix}/{index}");
-            inspect(condition.get("exp"), format!("{condition_path}/exp"), spec, diags);
+            inspect(
+                condition.get("exp"),
+                format!("{condition_path}/exp"),
+                spec,
+                diags,
+            );
             if let Some(clauses) = condition.get("clauses").and_then(Value::as_array) {
                 for (clause_index, clause) in clauses.iter().enumerate() {
                     for key in ["leftExp", "rightExp", "exp"] {
-                        inspect(clause.get(key), format!("{condition_path}/clauses/{clause_index}/{key}"), spec, diags);
+                        inspect(
+                            clause.get(key),
+                            format!("{condition_path}/clauses/{clause_index}/{key}"),
+                            spec,
+                            diags,
+                        );
                     }
                 }
             }
@@ -234,7 +316,12 @@ pub(crate) fn check_wire_expressions(wire: &Value) -> Vec<Diag> {
     let mut diags = Vec::new();
     if let Some(nodes) = wire.pointer("/dataFlow/nodes").and_then(Value::as_object) {
         for (key, node) in nodes {
-            inspect_node(node, &format!("/dataFlow/nodes/{}", ptr_escape(key)), false, &mut diags);
+            inspect_node(
+                node,
+                &format!("/dataFlow/nodes/{}", ptr_escape(key)),
+                false,
+                &mut diags,
+            );
         }
     }
     diags

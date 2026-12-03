@@ -97,7 +97,10 @@ fn stdout_write_failures_are_io_errors_for_every_json_route() {
         vec!["schema"],
         vec!["author", "schema"],
     ] {
-        let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
         let failed = Command::new(env!("CARGO_BIN_EXE_tblgen"))
             .current_dir(&sandbox.0)
             .args(&args)

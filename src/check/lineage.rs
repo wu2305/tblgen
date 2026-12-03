@@ -83,7 +83,11 @@ pub(super) fn check_lineage(diags: &mut Vec<Diag>, nodes: &serde_json::Map<Strin
                             i
                         ),
                         "field.originalNode",
-                        &src(cite::LOADER, "535", "DwTableLoader#refactorExtractProperties"),
+                        &src(
+                            cite::LOADER,
+                            "535",
+                            "DwTableLoader#refactorExtractProperties",
+                        ),
                         format!("originalNode {:?} does not name any node alias", on),
                     ));
                 }

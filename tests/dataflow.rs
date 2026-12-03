@@ -304,7 +304,8 @@ fn join_clause_qualifier_must_be_an_alias() {
         assert!(spec_errors(&bad_spec)
             .iter()
             .any(|d| d.rule == "join.condition.qualifier"));
-        tbl["dataFlow"]["nodes"]["j"]["joinConditions"][0]["clauses"][0]["leftExp"] = json!(bad_part);
+        tbl["dataFlow"]["nodes"]["j"]["joinConditions"][0]["clauses"][0]["leftExp"] =
+            json!(bad_part);
         assert!(wire_errors(&tbl)
             .iter()
             .any(|d| d.rule == "join.condition.qualifier"));
@@ -945,7 +946,8 @@ fn wire_select_duplicate_names_keep_multiset_membership() {
     );
     let ds = wire_errors(&renamed);
     assert!(
-        !ds.iter().any(|d| d.rule == "err.dataflow.stepField.notfound"),
+        !ds.iter()
+            .any(|d| d.rule == "err.dataflow.stepField.notfound"),
         "{:?}",
         rules(&ds)
     );
@@ -960,7 +962,8 @@ fn wire_select_duplicate_names_keep_multiset_membership() {
     );
     let ds = wire_errors(&removed);
     assert!(
-        ds.iter().any(|d| d.rule == "err.dataflow.stepField.notfound"),
+        ds.iter()
+            .any(|d| d.rule == "err.dataflow.stepField.notfound"),
         "{:?}",
         rules(&ds)
     );
@@ -1270,7 +1273,12 @@ fn join_projection_lookup_multi_input_aliases() {
     let mut amb = spec.clone();
     amb["nodes"][3]["fields"] = json!([{"name":"shared"}]);
     let ds = spec_errors(&amb);
-    assert!(ds.iter().any(|d| d.rule == "field.ambiguous" && d.path.ends_with("/fields/0")), "{:?}", rules(&ds));
+    assert!(
+        ds.iter()
+            .any(|d| d.rule == "field.ambiguous" && d.path.ends_with("/fields/0")),
+        "{:?}",
+        rules(&ds)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1471,16 +1479,29 @@ fn experiment_spec_end_to_end() {
 
 #[test]
 fn real_tbl_fixtures_roundtrip_exactly() {
-    for (name, expected_form) in [("dataflow_pres.tbl", "archive"), ("dataflow_sql.tbl", "nodes")] {
+    for (name, expected_form) in [
+        ("dataflow_pres.tbl", "archive"),
+        ("dataflow_sql.tbl", "nodes"),
+    ] {
         let wire: Value = fixture(name);
         let spec = decompile(&wire)
             .unwrap_or_else(|d| panic!("{} decompile failed: {}", name, d.to_json()));
-        assert!(spec.get(expected_form).is_some(), "{} must use {} form: {}", name, expected_form, spec);
+        assert!(
+            spec.get(expected_form).is_some(),
+            "{} must use {} form: {}",
+            name,
+            expected_form,
+            spec
+        );
         let regen = generate(&spec)
             .unwrap_or_else(|d| panic!("{} regenerate failed: {}", name, d.to_json()));
         let mut expected = wire;
         if expected_form == "nodes" {
-            for node in expected["dataFlow"]["nodes"].as_object_mut().unwrap().values_mut() {
+            for node in expected["dataFlow"]["nodes"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
                 node.as_object_mut().unwrap().remove("lastModifyTime");
             }
         }
@@ -2151,13 +2172,13 @@ fn original_node_may_name_any_node_and_empty_operands_skip_steps() {
     let w = select_wire(json!([{"type":"ToUppercase","fields":[]}]), fields);
     assert!(rules(&check(&w)).contains(&"warn.step.fields.empty".to_string()));
     let spec = json!({"format":1,"version":"4.19.0","properties":{"extractDataEnabled":false},
-        "nodes":[
-            {"key":"src","type":"FileInput","alias":"src","config":{"fileName":"d.xlsx#S"},
-             "fields":[{"name":"ID","dataType":"C","isDimension":true}]},
-            {"key":"sel","type":"Select","alias":"sel","inputs":["src"],
-             "steps":[{"type":"ExcludeEmpty"}]},
-            {"key":"out","type":"Output","alias":"out","inputs":["sel"]}
-        ]});
+    "nodes":[
+        {"key":"src","type":"FileInput","alias":"src","config":{"fileName":"d.xlsx#S"},
+         "fields":[{"name":"ID","dataType":"C","isDimension":true}]},
+        {"key":"sel","type":"Select","alias":"sel","inputs":["src"],
+         "steps":[{"type":"ExcludeEmpty"}]},
+        {"key":"out","type":"Output","alias":"out","inputs":["sel"]}
+    ]});
     assert!(rules(&spec_errors(&spec)).contains(&"field.required".to_string()));
 }
 
@@ -2390,24 +2411,46 @@ fn hidden_duplicate_is_warning_unless_java_query_compilation_can_collide() {
     nodes["sel"] = json!({"id":"sel","type":"Select","alias":"sel","inputNodes":["s"],"fields":[
         {"name":"X","dataType":"C","isDimension":true,"inputField":"A"},
         {"name":"X","dataType":"C","isDimension":true,"hidden":true,"inputField":"A"}]});
-    let diags = check(&json!({"properties":{"modelDataType":"DataFlow"},"dataFlow":{"nodes":nodes}}));
-    assert!(diags.iter().any(|d| d.rule == "warn.field.duplicate.hidden"), "{diags:?}");
-    assert!(!diags.iter().any(|d| d.rule == "field.duplicate"), "{diags:?}");
+    let diags =
+        check(&json!({"properties":{"modelDataType":"DataFlow"},"dataFlow":{"nodes":nodes}}));
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.rule == "warn.field.duplicate.hidden"),
+        "{diags:?}"
+    );
+    assert!(
+        !diags.iter().any(|d| d.rule == "field.duplicate"),
+        "{diags:?}"
+    );
 
     let mut nodes = json!({"s":src});
     nodes["sel"] = json!({"id":"sel","type":"Select","alias":"sel","inputNodes":["s"],"fields":[
         {"name":"X","dataType":"C","isDimension":true,"inputField":"A"},
         {"name":"X","dataType":"C","isDimension":true,"hidden":true,"inputField":"B"}]});
-    let diags = check(&json!({"properties":{"modelDataType":"DataFlow"},"dataFlow":{"nodes":nodes}}));
-    assert!(diags.iter().any(|d| d.rule == "field.duplicate"), "{diags:?}");
+    let diags =
+        check(&json!({"properties":{"modelDataType":"DataFlow"},"dataFlow":{"nodes":nodes}}));
+    assert!(
+        diags.iter().any(|d| d.rule == "field.duplicate"),
+        "{diags:?}"
+    );
 
     let mut nodes = json!({"s":src});
     nodes["u"] = json!({"id":"u","type":"Union","alias":"u","inputNodes":["s"],"fields":[
         {"name":"X","dataType":"C","isDimension":true,"inputField":"A"},
         {"name":"X","dataType":"C","isDimension":true,"hidden":true,"inputField":"B"}]});
-    let diags = check(&json!({"properties":{"modelDataType":"DataFlow"},"dataFlow":{"nodes":nodes}}));
-    assert!(diags.iter().any(|d| d.rule == "warn.field.duplicate.hidden"), "{diags:?}");
-    assert!(!diags.iter().any(|d| d.rule == "field.duplicate"), "{diags:?}");
+    let diags =
+        check(&json!({"properties":{"modelDataType":"DataFlow"},"dataFlow":{"nodes":nodes}}));
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.rule == "warn.field.duplicate.hidden"),
+        "{diags:?}"
+    );
+    assert!(
+        !diags.iter().any(|d| d.rule == "field.duplicate"),
+        "{diags:?}"
+    );
 }
 
 #[test]
@@ -2423,18 +2466,35 @@ fn skipped_addfield_becomes_error_when_surviving_field_is_later_removed() {
     ]);
     let w = select_wire(steps, fields);
     let diags = check(&w);
-    assert!(diags.iter().any(|d| d.rule == "field.mismatch" && !d.is_warning()), "{diags:?}");
-    assert!(!diags.iter().any(|d| d.rule == "warn.field.duplicate"), "{diags:?}");
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.rule == "field.mismatch" && !d.is_warning()),
+        "{diags:?}"
+    );
+    assert!(
+        !diags.iter().any(|d| d.rule == "warn.field.duplicate"),
+        "{diags:?}"
+    );
 
     // Without the later removal the original field survives, so the skip is
     // still only a warning.
     let steps = json!([
         {"type":"AddField","fields":["ID"],"addField":{"name":"ID","dataType":"N","isDimension":false,"exp":"tonum([ID])"}}
     ]);
-    let w = select_wire(steps, json!([{"name":"ID","dataType":"C","isDimension":true}]));
+    let w = select_wire(
+        steps,
+        json!([{"name":"ID","dataType":"C","isDimension":true}]),
+    );
     let diags = check(&w);
-    assert!(diags.iter().any(|d| d.rule == "warn.field.duplicate"), "{diags:?}");
-    assert!(!diags.iter().any(|d| d.rule == "field.mismatch"), "{diags:?}");
+    assert!(
+        diags.iter().any(|d| d.rule == "warn.field.duplicate"),
+        "{diags:?}"
+    );
+    assert!(
+        !diags.iter().any(|d| d.rule == "field.mismatch"),
+        "{diags:?}"
+    );
 }
 
 #[test]
@@ -2456,9 +2516,16 @@ fn extract_dbfield_collision_is_warning_but_hidden_or_nonextractable_entries_do_
         }}
     });
     let ds = check(&tbl);
-    let hits: Vec<_> = ds.iter().filter(|d| d.rule == "warn.extract.dbfield.collision").collect();
+    let hits: Vec<_> = ds
+        .iter()
+        .filter(|d| d.rule == "warn.extract.dbfield.collision")
+        .collect();
     assert_eq!(hits.len(), 1, "{ds:?}");
-    assert!(hits[0].path.starts_with("/dimensions/1/dbfield"), "{:?}", hits[0]);
+    assert!(
+        hits[0].path.starts_with("/dimensions/1/dbfield"),
+        "{:?}",
+        hits[0]
+    );
     assert!(hits[0].message.contains("项目A") && hits[0].message.contains("项目B"));
 
     // Loader semantics narrowed by adversarial review: virtual fields are not
@@ -2471,11 +2538,23 @@ fn extract_dbfield_collision_is_warning_but_hidden_or_nonextractable_entries_do_
         {"name":"重复","dbfield":"SAME","dataType":"C","isDimension":true},
         {"name":"重复","dbfield":"SAME","dataType":"C","isDimension":true}
     ]);
-    assert!(!check(&v).iter().any(|d| d.rule == "warn.extract.dbfield.collision"), "{:?}", check(&v));
+    assert!(
+        !check(&v)
+            .iter()
+            .any(|d| d.rule == "warn.extract.dbfield.collision"),
+        "{:?}",
+        check(&v)
+    );
     v["dimensions"][0]["extractable"] = json!(true);
     v["dimensions"][1]["extractable"] = json!(true);
     let ds = check(&v);
-    assert_eq!(ds.iter().filter(|d| d.rule == "warn.extract.dbfield.collision").count(), 1, "{ds:?}");
+    assert_eq!(
+        ds.iter()
+            .filter(|d| d.rule == "warn.extract.dbfield.collision")
+            .count(),
+        1,
+        "{ds:?}"
+    );
 
     let mut w = tbl.clone();
     w["dimensions"] = json!([
@@ -2483,5 +2562,11 @@ fn extract_dbfield_collision_is_warning_but_hidden_or_nonextractable_entries_do_
         {"name":"X","dataType":"C","isDimension":true}
     ]);
     let ds = check(&w);
-    assert_eq!(ds.iter().filter(|d| d.rule == "warn.extract.dbfield.collision").count(), 1, "{ds:?}");
+    assert_eq!(
+        ds.iter()
+            .filter(|d| d.rule == "warn.extract.dbfield.collision")
+            .count(),
+        1,
+        "{ds:?}"
+    );
 }

@@ -14,7 +14,10 @@ use tblgen::schema::schema_document;
 /// Spec diagnostics minus warnings: most tests target error rules, and the
 /// run-mode warning fires for inline specs that leave extractDataEnabled unset.
 fn spec_errors(spec: &Value) -> Vec<Diag> {
-    validate_spec(spec).into_iter().filter(|d| !d.is_warning()).collect()
+    validate_spec(spec)
+        .into_iter()
+        .filter(|d| !d.is_warning())
+        .collect()
 }
 
 fn budget_spec() -> Value {
@@ -284,7 +287,10 @@ fn generated_parameters_and_subprocesses_report_invalid_shapes() {
             .filter(|d| !d.is_warning())
             .map(Diag::to_json)
             .collect();
-        assert_eq!(errors, expected.iter().map(Diag::to_json).collect::<Vec<_>>());
+        assert_eq!(
+            errors,
+            expected.iter().map(Diag::to_json).collect::<Vec<_>>()
+        );
     }
 }
 
@@ -366,9 +372,7 @@ fn node_type_matrix() {
     }
     // unknown type string rejected entirely
     let spec = minimal_spec_with_node(json!({"key":"n","type":"NoSuchType"}));
-    assert!(spec_errors(&spec)
-        .iter()
-        .any(|d| d.rule == "enum.nodeType"));
+    assert!(spec_errors(&spec).iter().any(|d| d.rule == "enum.nodeType"));
 }
 
 #[test]
@@ -650,11 +654,7 @@ fn refactor_string_rename_semantics() {
             {"key":"o","type":"Output","inputs":["s"]}
         ]
     });
-    assert!(
-        spec_errors(&spec).is_empty(),
-        "{:?}",
-        spec_errors(&spec)
-    );
+    assert!(spec_errors(&spec).is_empty(), "{:?}", spec_errors(&spec));
     let tbl = generate(&spec).unwrap();
     let names: Vec<String> = tbl
         .pointer("/dataFlow/nodes/s/fields")
@@ -717,11 +717,7 @@ fn addfield_and_filter_field_rules() {
     let mut spec = base.clone();
     spec["nodes"][1]["steps"] = json!([{"type":"AddField",
         "addField":{"name":"n1","dataType":"N","isDimension":false,"exp":"[f]"}}]);
-    assert!(
-        spec_errors(&spec).is_empty(),
-        "{:?}",
-        spec_errors(&spec)
-    );
+    assert!(spec_errors(&spec).is_empty(), "{:?}", spec_errors(&spec));
     let tbl = generate(&spec).unwrap();
     let names: Vec<&str> = tbl
         .pointer("/dataFlow/nodes/s/fields")
@@ -904,7 +900,10 @@ fn decompile_typed_last_modify_time_still_generated() {
         .as_object_mut()
         .unwrap()
         .remove("lastModifyTime");
-    assert_eq!(wire2, expected, "typed round-trip ignores normalized timestamp");
+    assert_eq!(
+        wire2, expected,
+        "typed round-trip ignores normalized timestamp"
+    );
 }
 
 #[test]
@@ -923,7 +922,11 @@ fn decompile_rawnode_without_last_modify_time_roundtrips_generated() {
         .unwrap()
         .iter()
         .any(|n| n.get("rawNode").is_some()));
-    assert_eq!(generate(&back).unwrap(), tbl, "rawNode generated form round-trips");
+    assert_eq!(
+        generate(&back).unwrap(),
+        tbl,
+        "rawNode generated form round-trips"
+    );
 }
 
 #[test]
@@ -1699,7 +1702,11 @@ fn properties_copied_block_in_raw_is_accepted() {
         "raw": {"extractDataEnabled": true, "dbTableName": "ads_x", "rollbackEnabled": false,
                 "modifyDbTableEnabled": ["field", "index", "constraint"]}
     }));
-    assert!(validate_spec(&spec).is_empty(), "{:?}", rules(&validate_spec(&spec)));
+    assert!(
+        validate_spec(&spec).is_empty(),
+        "{:?}",
+        rules(&validate_spec(&spec))
+    );
     let p = generate(&spec).unwrap()["properties"].clone();
     assert_eq!(p["extractDataEnabled"], json!(true));
     assert_eq!(p["rollbackEnabled"], json!(false));
@@ -1711,7 +1718,10 @@ fn properties_raw_conflict_is_an_error() {
         "extractDataEnabled": true, "dbTableName": "t",
         "raw": {"extractDataEnabled": false}
     }));
-    assert_eq!(rules(&validate_spec(&spec)), ["structure.properties.raw.conflict"]);
+    assert_eq!(
+        rules(&validate_spec(&spec)),
+        ["structure.properties.raw.conflict"]
+    );
 }
 
 #[test]
@@ -1728,11 +1738,17 @@ fn properties_typed_values_are_type_checked() {
 #[test]
 fn run_mode_warnings_do_not_block_gen() {
     let unset = props_spec(json!({}));
-    assert_eq!(rules(&validate_spec(&unset)), ["warn.properties.runMode.unset"]);
+    assert_eq!(
+        rules(&validate_spec(&unset)),
+        ["warn.properties.runMode.unset"]
+    );
     assert!(generate(&unset).is_ok());
 
     let no_table = props_spec(json!({"extractDataEnabled": true}));
-    assert_eq!(rules(&validate_spec(&no_table)), ["warn.properties.runMode.noTable"]);
+    assert_eq!(
+        rules(&validate_spec(&no_table)),
+        ["warn.properties.runMode.noTable"]
+    );
 
     let tbl = generate(&no_table).unwrap();
     assert!(rules(&check(&tbl)).contains(&"warn.properties.runMode.noTable".to_string()));
@@ -1743,7 +1759,8 @@ fn run_mode_warnings_do_not_block_gen() {
 
 #[test]
 fn decompile_keeps_off_shape_typed_values_in_raw() {
-    let spec = props_spec(json!({"extractDataEnabled": false, "raw": {"rollbackEnabled": "false"}}));
+    let spec =
+        props_spec(json!({"extractDataEnabled": false, "raw": {"rollbackEnabled": "false"}}));
     let tbl = generate(&spec).unwrap();
     let back = decompile(&tbl).unwrap();
     assert_eq!(back["properties"]["raw"]["rollbackEnabled"], json!("false"));
@@ -1755,7 +1772,10 @@ fn decompile_keeps_off_shape_typed_values_in_raw() {
 // ---------------------------------------------------------------------------
 
 fn cli(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_tblgen")).args(args).output().unwrap()
+    Command::new(env!("CARGO_BIN_EXE_tblgen"))
+        .args(args)
+        .output()
+        .unwrap()
 }
 
 fn report(out: &std::process::Output) -> Vec<(String, Vec<String>)> {
@@ -1765,8 +1785,21 @@ fn report(out: &std::process::Output) -> Vec<(String, Vec<String>)> {
         .unwrap()
         .iter()
         .map(|f| {
-            let rules = f["errors"].as_array().unwrap().iter().map(|e| e["rule"].as_str().unwrap().to_string());
-            (f["file"].as_str().unwrap().rsplit('/').next().unwrap().to_string(), rules.collect())
+            let rules = f["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["rule"].as_str().unwrap().to_string());
+            (
+                f["file"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .to_string(),
+                rules.collect(),
+            )
         })
         .collect()
 }
@@ -1779,20 +1812,63 @@ fn new_models_pass_project_check() {
     std::fs::create_dir_all(&tables).unwrap();
     let t = |p: &str| tables.join(p).display().to_string();
 
-    let o = cli(&["new", "script", "--table", "ods_s", "--schema", "ods", "--extract", "true",
-                  "--fields", "k:C:20,v:N:18.2:m", "-o", &t("ods/ods_s.tbl")]);
+    let o = cli(&[
+        "new",
+        "script",
+        "--table",
+        "ods_s",
+        "--schema",
+        "ods",
+        "--extract",
+        "true",
+        "--fields",
+        "k:C:20,v:N:18.2:m",
+        "-o",
+        &t("ods/ods_s.tbl"),
+    ]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let script = root.join(format!("P/data/script/{}.action.ts", tblgen::new::md5_hex(b"ods_s")));
+    let script = root.join(format!(
+        "P/data/script/{}.action.ts",
+        tblgen::new::md5_hex(b"ods_s")
+    ));
     assert!(script.is_file());
 
-    let o = cli(&["new", "dsl", "--table", "dim_d", "--extract", "false", "--input", "../ods/ods_s.tbl",
-                  "--fields", "k", "-o", &t("dim/dim_d.tbl")]);
+    let o = cli(&[
+        "new",
+        "dsl",
+        "--table",
+        "dim_d",
+        "--extract",
+        "false",
+        "--input",
+        "../ods/ods_s.tbl",
+        "--fields",
+        "k",
+        "-o",
+        &t("dim/dim_d.tbl"),
+    ]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let o = cli(&["new", "dsl", "--table", "dwd_j", "--extract", "true", "--input", "../ods/ods_s.tbl",
-                  "--input", "$DATA:/dim/dim_d.tbl", "--join-on", "k", "--fields", "ods_s.k,v",
-                  "-o", &t("dwd/dwd_j.tbl")]);
+    let o = cli(&[
+        "new",
+        "dsl",
+        "--table",
+        "dwd_j",
+        "--extract",
+        "true",
+        "--input",
+        "../ods/ods_s.tbl",
+        "--input",
+        "$DATA:/dim/dim_d.tbl",
+        "--join-on",
+        "k",
+        "--fields",
+        "ods_s.k,v",
+        "-o",
+        &t("dwd/dwd_j.tbl"),
+    ]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let dwd_j: Value = serde_json::from_slice(&std::fs::read(tables.join("dwd/dwd_j.tbl")).unwrap()).unwrap();
+    let dwd_j: Value =
+        serde_json::from_slice(&std::fs::read(tables.join("dwd/dwd_j.tbl")).unwrap()).unwrap();
     let join = dwd_j["dataFlow"]["nodes"]
         .as_object()
         .unwrap()
@@ -1813,12 +1889,58 @@ fn new_models_pass_project_check() {
     assert!(join["fields"][0]["dbfield"].is_string());
 
     // never overwrite; unknown fields and typed dsl fields are rejected
-    assert_eq!(cli(&["new", "dsl", "--table", "dim_d", "--extract", "false", "--input",
-                     "../ods/ods_s.tbl", "-o", &t("dim/dim_d.tbl")]).status.code(), Some(2));
-    assert_eq!(cli(&["new", "dsl", "--table", "x", "--extract", "false", "--input",
-                     "../ods/ods_s.tbl", "--fields", "nope", "-o", &t("dim/x.tbl")]).status.code(), Some(2));
-    assert_eq!(cli(&["new", "script", "--table", "x", "--fields", "k:C", "-o", &t("x.tbl")]).status.code(), Some(2),
-               "--extract is required");
+    assert_eq!(
+        cli(&[
+            "new",
+            "dsl",
+            "--table",
+            "dim_d",
+            "--extract",
+            "false",
+            "--input",
+            "../ods/ods_s.tbl",
+            "-o",
+            &t("dim/dim_d.tbl")
+        ])
+        .status
+        .code(),
+        Some(2)
+    );
+    assert_eq!(
+        cli(&[
+            "new",
+            "dsl",
+            "--table",
+            "x",
+            "--extract",
+            "false",
+            "--input",
+            "../ods/ods_s.tbl",
+            "--fields",
+            "nope",
+            "-o",
+            &t("dim/x.tbl")
+        ])
+        .status
+        .code(),
+        Some(2)
+    );
+    assert_eq!(
+        cli(&[
+            "new",
+            "script",
+            "--table",
+            "x",
+            "--fields",
+            "k:C",
+            "-o",
+            &t("x.tbl")
+        ])
+        .status
+        .code(),
+        Some(2),
+        "--extract is required"
+    );
 
     let o = cli(&["check", &root.display().to_string()]);
     assert!(o.status.success(), "{:?}", report(&o));
@@ -1828,13 +1950,36 @@ fn new_models_pass_project_check() {
     std::fs::remove_file(tables.join("dim/dim_d.tbl")).unwrap();
     std::fs::remove_file(&script).unwrap();
     let r = report(&cli(&["check", &root.display().to_string()]));
-    assert!(r.contains(&("dwd_j.tbl".into(), vec!["ref.modelTable.missing".into()])), "{:?}", r);
+    assert!(
+        r.contains(&("dwd_j.tbl".into(), vec!["ref.modelTable.missing".into()])),
+        "{:?}",
+        r
+    );
     // --exclude drops everything under the path from the report
     let dwd = tables.join("dwd").display().to_string();
-    let r = report(&cli(&["check", &root.display().to_string(), "--exclude", &dwd]));
+    let r = report(&cli(&[
+        "check",
+        &root.display().to_string(),
+        "--exclude",
+        &dwd,
+    ]));
     assert!(!r.iter().any(|(f, _)| f == "dwd_j.tbl"), "{:?}", r);
-    assert_eq!(cli(&["check", &root.display().to_string(), "--exclude", "/no/such/dir"]).status.code(), Some(2));
-    assert!(r.contains(&("ods_s.tbl".into(), vec!["ref.script.missing".into()])), "{:?}", r);
+    assert_eq!(
+        cli(&[
+            "check",
+            &root.display().to_string(),
+            "--exclude",
+            "/no/such/dir"
+        ])
+        .status
+        .code(),
+        Some(2)
+    );
+    assert!(
+        r.contains(&("ods_s.tbl".into(), vec!["ref.script.missing".into()])),
+        "{:?}",
+        r
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -1850,8 +1995,18 @@ fn generated_script_names_round_trip_through_project_check() {
         let table = format!("ods_{template}");
         let tbl = tables.join(format!("{table}.tbl"));
         let o = cli(&[
-            "new", "script", "--table", &table, "--extract", "false",
-            "--template", template, "--fields", fields, "-o", tbl.to_str().unwrap(),
+            "new",
+            "script",
+            "--table",
+            &table,
+            "--extract",
+            "false",
+            "--template",
+            template,
+            "--fields",
+            fields,
+            "-o",
+            tbl.to_str().unwrap(),
         ]);
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     }
@@ -1871,8 +2026,18 @@ fn renamed_script_fields_are_caught() {
     let _ = std::fs::remove_dir_all(&root);
     let tbl = root.join("P/data/tables/ods/ods_r.tbl");
     std::fs::create_dir_all(tbl.parent().unwrap()).unwrap();
-    let o = cli(&["new", "script", "--table", "ods_r", "--extract", "true",
-                  "--fields", "stat_month:C:7,amt:N:18.2:m", "-o", &tbl.display().to_string()]);
+    let o = cli(&[
+        "new",
+        "script",
+        "--table",
+        "ods_r",
+        "--extract",
+        "true",
+        "--fields",
+        "stat_month:C:7,amt:N:18.2:m",
+        "-o",
+        &tbl.display().to_string(),
+    ]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let ok = report(&cli(&["check", &root.display().to_string()]));
     assert!(ok.iter().all(|(_, e)| e.is_empty()), "{:?}", ok);
@@ -1882,7 +2047,9 @@ fn renamed_script_fields_are_caught() {
         match v {
             Value::Object(m) => {
                 if let Some(Value::String(n)) = m.get_mut("name") {
-                    if n == "stat_month" { *n = "统计年月".into(); }
+                    if n == "stat_month" {
+                        *n = "统计年月".into();
+                    }
                 }
                 m.values_mut().for_each(rename);
             }
@@ -1894,13 +2061,31 @@ fn renamed_script_fields_are_caught() {
     std::fs::write(&tbl, d.to_string()).unwrap();
     let r = report(&cli(&["check", &root.display().to_string()]));
     let rules: Vec<&String> = r.iter().flat_map(|(_, e)| e).collect();
-    assert!(rules.iter().any(|x| *x == "ref.script.fieldName"), "{:?}", r);
-    assert!(rules.iter().any(|x| *x == "field.inputField.missing"), "{:?}", r);
+    assert!(
+        rules.iter().any(|x| *x == "ref.script.fieldName"),
+        "{:?}",
+        r
+    );
+    assert!(
+        rules.iter().any(|x| *x == "field.inputField.missing"),
+        "{:?}",
+        r
+    );
 
     // the consistent way: display name with an explicit dbfield
     let t2 = root.join("P/data/tables/ods/ods_c.tbl");
-    let o = cli(&["new", "script", "--table", "ods_c", "--extract", "true",
-                  "--fields", "统计年月=stat_month:C:7", "-o", &t2.display().to_string()]);
+    let o = cli(&[
+        "new",
+        "script",
+        "--table",
+        "ods_c",
+        "--extract",
+        "true",
+        "--fields",
+        "统计年月=stat_month:C:7",
+        "-o",
+        &t2.display().to_string(),
+    ]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let r = report(&cli(&["check", &t2.display().to_string()]));
     assert!(r.iter().all(|(_, e)| e.is_empty()), "{:?}", r);
@@ -1916,8 +2101,18 @@ fn script_reference_distinguishes_missing_and_unreadable_and_keeps_precedence() 
     let tbl = root.join("P/data/tables/ods_s.tbl");
     fs::create_dir_all(tbl.parent().unwrap()).unwrap();
     let model = tbl.to_str().unwrap();
-    let o = cli(&["new", "script", "--table", "ods_s", "--extract", "true",
-                  "--fields", "k:C:20", "-o", model]);
+    let o = cli(&[
+        "new",
+        "script",
+        "--table",
+        "ods_s",
+        "--extract",
+        "true",
+        "--fields",
+        "k:C:20",
+        "-o",
+        model,
+    ]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
 
     let scripts = fs::canonicalize(root.join("P/data/script")).unwrap();
@@ -1932,7 +2127,10 @@ fn script_reference_distinguishes_missing_and_unreadable_and_keeps_precedence() 
         let errors = r["files"][0]["errors"].as_array().unwrap();
         assert_eq!(errors.len(), 1, "{r}");
         assert_eq!(errors[0]["rule"], rule);
-        assert!(errors[0]["path"].as_str().unwrap().ends_with(path_suffix), "{r}");
+        assert!(
+            errors[0]["path"].as_str().unwrap().ends_with(path_suffix),
+            "{r}"
+        );
         errors[0]["message"].as_str().unwrap().to_owned()
     };
 
@@ -1950,10 +2148,17 @@ fn script_reference_distinguishes_missing_and_unreadable_and_keeps_precedence() 
     let compiled_error = fs::read_to_string(&compiled).unwrap_err();
     let message = expect_error("ref.script.unreadable", "/scriptName");
     assert!(message.contains(&source_detail), "{message}");
-    assert!(message.contains(&format!("{}（{compiled_error}）", compiled.display())), "{message}");
+    assert!(
+        message.contains(&format!("{}（{compiled_error}）", compiled.display())),
+        "{message}"
+    );
     fs::remove_dir(&compiled).unwrap();
 
-    fs::write(&compiled, "const fields = [{ name: 'compiled', dbfield: 'K' }];").unwrap();
+    fs::write(
+        &compiled,
+        "const fields = [{ name: 'compiled', dbfield: 'K' }];",
+    )
+    .unwrap();
     let message = expect_error("ref.script.fieldName", "/fields/0/name");
     assert!(message.contains("compiled"), "{message}");
 
@@ -2039,7 +2244,6 @@ fn join_dbfield_collisions_are_disambiguated() {
     assert_eq!(join["fields"][0]["dbfield"], json!("HOTEL_ID"));
     assert_eq!(join["fields"][1]["dbfield"], json!("HOTEL_ID1"));
 }
-
 
 #[test]
 fn schema_config_refs_and_join_field_variant() {

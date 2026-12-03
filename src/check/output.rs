@@ -354,14 +354,26 @@ mod tests {
         ]}});
         let mut ds = Vec::new();
         check_output_partition(&mut ds, &tbl, nodes.as_object().unwrap());
-        let found: Vec<_> = ds.iter().map(|d| (d.path.as_str(), d.rule.as_str())).collect();
+        let found: Vec<_> = ds
+            .iter()
+            .map(|d| (d.path.as_str(), d.rule.as_str()))
+            .collect();
         assert_eq!(
             found,
             [
                 // AMT sits in measures: a stale role copy, not a lost column
-                ("/dataFlow/nodes/default/fields/6/name", "warn.flow.output.partition"),
-                ("/dataFlow/nodes/default/fields/7/name", "flow.output.partition"),
-                ("/dataFlow/nodes/default/fields/9/name", "flow.output.partition")
+                (
+                    "/dataFlow/nodes/default/fields/6/name",
+                    "warn.flow.output.partition"
+                ),
+                (
+                    "/dataFlow/nodes/default/fields/7/name",
+                    "flow.output.partition"
+                ),
+                (
+                    "/dataFlow/nodes/default/fields/9/name",
+                    "flow.output.partition"
+                )
             ]
         );
     }
@@ -375,6 +387,9 @@ mod tests {
         let mut ds = Vec::new();
         check_output_partition(&mut ds, &tbl, nodes.as_object().unwrap());
         let rules: Vec<_> = ds.iter().map(|d| d.rule.as_str()).collect();
-        assert_eq!(rules, ["warn.flow.output.partition", "flow.output.partition"]);
+        assert_eq!(
+            rules,
+            ["warn.flow.output.partition", "flow.output.partition"]
+        );
     }
 }
