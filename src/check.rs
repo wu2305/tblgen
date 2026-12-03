@@ -659,7 +659,16 @@ fn check_primary_output_duplicates(diags: &mut Vec<Diag>, node: &Value, base: &s
     let Some(fields) = node.get("fields").and_then(Value::as_array) else {
         return;
     };
-    let mut seen: HashMap<String, (usize, bool)> = HashMap::new();
+    #[derive(Default)]
+    struct SeenFields {
+        first: Option<usize>,
+        visible: Option<usize>,
+        calculated: Option<usize>,
+        // Two distinct nonempty bindings suffice to find a conflict with any
+        // later binding, without rescanning every same-name metadata entry.
+        bindings: [Option<(usize, (String, String))>; 2],
+    }
+    let mut seen: HashMap<String, SeenFields> = HashMap::new();
     for (i, f) in fields.iter().enumerate() {
         if skipped_field(f) {
             continue;
@@ -672,16 +681,24 @@ fn check_primary_output_duplicates(diags: &mut Vec<Diag>, node: &Value, base: &s
             continue;
         };
         let hidden = f.get("hidden").and_then(Value::as_bool) == Some(true);
+        let calculated = f
+            .get("exp")
+            .and_then(Value::as_str)
+            .is_some_and(|v| !v.trim().is_empty());
+        let binding = (
+            f.get("inputNode")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_uppercase(),
+            f.get("inputField")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_uppercase(),
+        );
         let key = name.to_uppercase();
-        if let Some((first, first_hidden)) = seen.insert(key, (i, hidden)) {
-            let first_f = &fields[first];
-            let binding = |x: &Value| {
-                let input = x.get("inputField").and_then(Value::as_str).unwrap_or("").to_uppercase();
-                let input_node = x.get("inputNode").and_then(Value::as_str).unwrap_or("").to_uppercase();
-                (input_node, input)
-            };
-            let calculated = |x: &Value| x.get("exp").and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty());
-            let both_visible = !hidden && !first_hidden;
+        let previous = seen.entry(key).or_default();
+        if let Some(first) = previous.first {
+            let visible_collision = if hidden { None } else { previous.visible };
             // Hidden fields are still metadata and, outside Union, normally
             // participate in convertInputField/addCalculatedFields before the
             // executor removes non-group hidden output. They are therefore not
@@ -690,17 +707,25 @@ fn check_primary_output_duplicates(diags: &mut Vec<Diag>, node: &Value, base: &s
             // entries bind distinct upstream query fields and are both renamed
             // to the same output key. Same-binding hidden mirrors may collapse
             // harmlessly, so those remain metadata warnings.
-            let runtime_collision = ty != "Union"
-                && (calculated(f)
-                    || calculated(first_f)
-                    || (!binding(f).1.is_empty()
-                        && !binding(first_f).1.is_empty()
-                        && binding(f) != binding(first_f)));
+            let runtime_collision = if ty == "Union" {
+                None
+            } else if calculated {
+                Some(first)
+            } else {
+                previous.calculated.or_else(|| {
+                    previous
+                        .bindings
+                        .iter()
+                        .flatten()
+                        .find(|(_, prior)| !binding.1.is_empty() && *prior != binding)
+                        .map(|(index, _)| *index)
+                })
+            };
             let source = format!(
                 "com.succez.bi/src/main/java/com/succez/dw/utils/impl/query/meta/QueryImpl.java:428 QueryImpl#addField; {}:1649 syncFields,1706 convertInputField; Union contributor skips hidden fields",
                 cite::QUERY_HELPER
             );
-            if both_visible || runtime_collision {
+            if let Some(first) = visible_collision.or(runtime_collision) {
                 diags.push(err(
                     format!("{}/fields/{}/name", base, i),
                     "field.duplicate",
@@ -720,6 +745,24 @@ fn check_primary_output_duplicates(diags: &mut Vec<Diag>, node: &Value, base: &s
                         ty, name, first
                     ),
                 ));
+            }
+        }
+        previous.first.get_or_insert(i);
+        if !hidden {
+            previous.visible.get_or_insert(i);
+        }
+        if calculated {
+            previous.calculated.get_or_insert(i);
+        }
+        if !binding.1.is_empty()
+            && previous
+                .bindings
+                .iter()
+                .flatten()
+                .all(|(_, prior)| *prior != binding)
+        {
+            if let Some(slot) = previous.bindings.iter_mut().find(|slot| slot.is_none()) {
+                *slot = Some((i, binding));
             }
         }
     }
