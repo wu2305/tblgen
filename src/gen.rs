@@ -2296,7 +2296,6 @@ fn validate_graph_semantics(spec: &Value, descs: &[NodeDesc], diags: &mut Vec<Di
         .map(|(i, d)| (d.key.clone(), i))
         .collect();
     let mut name_memo: HashMap<String, Option<Vec<String>>> = HashMap::new();
-    let mut name_visiting: HashSet<String> = HashSet::new();
     let param_names_s: HashSet<String> = spec
         .get("parameters")
         .and_then(Value::as_array)
@@ -2374,7 +2373,6 @@ fn validate_graph_semantics(spec: &Value, descs: &[NodeDesc], diags: &mut Vec<Di
                 descs,
                 &key_to_idx_s,
                 &mut name_memo,
-                &mut name_visiting,
                 &param_names_s,
                 diags,
             );
@@ -2517,57 +2515,67 @@ fn resolve_field_names(
     key_to_idx: &HashMap<String, usize>,
     key: &str,
     memo: &mut HashMap<String, Option<Vec<String>>>,
-    visiting: &mut HashSet<String>,
 ) -> Option<Vec<String>> {
     if let Some(m) = memo.get(key) {
         return m.clone();
     }
-    if !visiting.insert(key.to_string()) {
-        return None; // cycle guard (graph already diagnosed)
-    }
-    let res = resolve_field_names_inner(descs, key_to_idx, key, memo, visiting);
-    visiting.remove(key);
-    memo.insert(key.to_string(), res.clone());
-    res
-}
 
-fn resolve_field_names_inner(
-    descs: &[NodeDesc],
-    key_to_idx: &HashMap<String, usize>,
-    key: &str,
-    memo: &mut HashMap<String, Option<Vec<String>>>,
-    visiting: &mut HashSet<String>,
-) -> Option<Vec<String>> {
-    let &i = key_to_idx.get(key)?;
-    let d = &descs[i];
-    let sn = match d.body {
-        NodeBody::Typed(sn) => sn,
-        // The verbatim body's fields are the only provable names.
-        NodeBody::Raw(raw) => return raw.get("fields").map(field_names_of),
-    };
-    if let Some(f) = sn.get("fields") {
-        return Some(field_names_of(f));
-    }
-    match d.ty.as_deref()? {
-        "Output" => {
-            let pred = d.inputs.first()?;
-            resolve_field_names(descs, key_to_idx, pred, memo, visiting)
+    // Only Select and Output inherit a single predecessor's names. Walk that
+    // dependency chain on the heap, then evolve/cache every node on the way
+    // back. Identity nodes may never need their own checks, so the first
+    // consumer can encounter an arbitrarily long uncached chain here.
+    let mut pending = Vec::new();
+    let mut visiting = HashSet::new();
+    let mut current_key = key;
+    let mut names = loop {
+        if let Some(cached) = memo.get(current_key) {
+            break cached.clone();
         }
-        "Select" => {
-            let pred = d.inputs.first()?;
-            let mut names = resolve_field_names(descs, key_to_idx, pred, memo, visiting)?;
-            // absent steps == empty steps == identity projection
-            if let Some(steps) = sn.get("steps").and_then(Value::as_array) {
-                for st in steps {
-                    if !step_evolve_names(&mut names, st) {
-                        return None;
+        if !visiting.insert(current_key) {
+            break None; // cycle guard (graph already diagnosed)
+        }
+        let resolved = match key_to_idx.get(current_key).map(|&i| &descs[i]) {
+            Some(d) => match d.body {
+                // The verbatim body's fields are the only provable names.
+                NodeBody::Raw(raw) => raw.get("fields").map(field_names_of),
+                NodeBody::Typed(sn) => {
+                    if let Some(fields) = sn.get("fields") {
+                        Some(field_names_of(fields))
+                    } else if matches!(d.ty.as_deref(), Some("Select" | "Output")) {
+                        if let Some(pred) = d.inputs.first() {
+                            let steps = if d.ty.as_deref() == Some("Select") {
+                                sn.get("steps").and_then(Value::as_array)
+                            } else {
+                                None
+                            };
+                            pending.push((current_key, steps));
+                            current_key = pred;
+                            continue;
+                        }
+                        None
+                    } else {
+                        None
                     }
                 }
+            },
+            None => None,
+        };
+        memo.insert(current_key.to_string(), resolved.clone());
+        break resolved;
+    };
+
+    while let Some((pending_key, steps)) = pending.pop() {
+        if let (Some(current), Some(steps)) = (names.as_mut(), steps) {
+            for step in steps {
+                if !step_evolve_names(current, step) {
+                    names = None;
+                    break;
+                }
             }
-            Some(names)
         }
-        _ => None,
+        memo.insert(pending_key.to_string(), names.clone());
     }
+    names
 }
 
 /// Combined Select name checks, evolved ONCE per node: the per-step
@@ -2582,7 +2590,6 @@ fn check_select_names(
     descs: &[NodeDesc],
     key_to_idx: &HashMap<String, usize>,
     memo: &mut HashMap<String, Option<Vec<String>>>,
-    visiting: &mut HashSet<String>,
     param_names: &HashSet<String>,
     diags: &mut Vec<Diag>,
 ) {
@@ -2608,7 +2615,7 @@ fn check_select_names(
     if explicit.is_none() && !has_checkable_steps {
         return;
     }
-    let Some(mut current) = resolve_field_names(descs, key_to_idx, pred_key, memo, visiting) else {
+    let Some(mut current) = resolve_field_names(descs, key_to_idx, pred_key, memo) else {
         return; // cannot prove the input field set
     };
     // names evolve first: collision detection + authoritative name set
