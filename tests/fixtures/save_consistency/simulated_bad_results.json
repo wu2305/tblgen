@@ -1,0 +1,15 @@
+{
+  "provenance": "synthetic negative controls only; these are not W1/W2 snapshots or platform responses",
+  "missing_maximum": {"case": "cf02_two_three", "failure": "columns", "columns": ["groupkey", "total"], "rows": [["g", 5]]},
+  "reordered_columns": {"case": "cf02_two_three", "failure": "columns", "columns": ["groupkey", "total", "maximum"], "rows": [["g", 5, 3]]},
+  "duplicate_output_name": {"case": "cf02_two_three", "failure": "columns", "columns": ["groupkey", "maximum", "maximum"], "rows": [["g", 3, 5]]},
+  "incorrect_sum": {"case": "cf02_two_three", "failure": "values", "columns": ["groupkey", "maximum", "total"], "rows": [["g", 3, 3]]},
+  "duplicated_result_row": {"case": "cf02_two_three", "failure": "values", "columns": ["groupkey", "maximum", "total"], "rows": [["g", 3, 5], ["g", 3, 5]]},
+  "count_star": {"case": "cf01_grouped", "failure": "values", "columns": ["groupkey", "key_count"], "rows": [["mixed", 3], ["null_only", 1], [null, 2]]},
+  "outer_count_star": {"case": "cf01_left_join", "failure": "values", "columns": ["groupkey", "key_count"], "rows": [["matched", 3], ["null_key", 1], ["unmatched", 1], ["null_join_key", 1]]},
+  "string_count": {"case": "cf01_global", "failure": "type", "columns": ["key_count"], "rows": [["3"]]},
+  "boolean_count": {"case": "cf01_global", "failure": "type", "columns": ["key_count"], "rows": [[true]]},
+  "decimal_count": {"case": "cf01_global", "failure": "type", "columns": ["key_count"], "rows": [[3.0]]},
+  "empty_count_null": {"case": "cf01_empty_global", "failure": "values", "columns": ["key_count"], "rows": [[null]]},
+  "rounded_decimal": {"case": "cf02_null_and_exact", "failure": "values", "columns": ["groupkey", "maximum", "total"], "rows": [["all_null", null, null], ["mixed", 3, 5], ["exact", 100000000000000000000000000000.01, 100000000000000000000000000000.02], ["large_integer", 9007199254740993, 9007199254740995]]}
+}

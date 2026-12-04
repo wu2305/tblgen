@@ -66,6 +66,56 @@ fn agg_spec() -> Value {
     ]})
 }
 
+fn metric(name: &str, input: &str, function: &str, data_type: &str) -> Value {
+    json!({
+        "name": name, "dbfield": name.to_uppercase(), "dataType": data_type,
+        "isDimension": false, "inputField": input, "aggType": function
+    })
+}
+
+fn result_wire(metrics: Vec<Value>) -> Value {
+    let group = json!({"name":"group_key","dbfield":"GROUP_KEY","dataType":"C",
+        "isDimension":true,"inputField":"group_key"});
+    let mut fields = vec![group.clone()];
+    fields.extend(metrics.clone());
+    let output: Vec<_> = fields
+        .iter()
+        .map(|field| {
+            let mut copy = field.clone();
+            copy["inputField"] = field["name"].clone();
+            copy
+        })
+        .collect();
+    json!({
+        "version":"4.19.0", "properties":{"modelDataType":"DataFlow","extractDataEnabled":false},
+        "dimensions":[output[0].clone()], "measures":output[1..],
+        "dataFlow":{"nodes":{
+            "src":{"id":"src","type":"FileInput","alias":"src","fileName":"x","fields":[
+                {"name":"group_key","dbfield":"GROUP_KEY","dataType":"C","isDimension":true},
+                {"name":"text_key","dbfield":"TEXT_KEY","dataType":"C","isDimension":true},
+                {"name":"amount","dbfield":"AMOUNT","dataType":"N","isDimension":false},
+                {"name":"amount_copy","dbfield":"AMOUNT_COPY","dataType":"N","isDimension":false}
+            ]},
+            "agg":{"id":"agg","type":"Agg","alias":"agg","inputNodes":["src"],
+                "groupFields":["group_key"],"fields":fields,"dimensions":[group],"measures":metrics},
+            "default":{"id":"default","type":"Output","alias":"out","inputNodes":["agg"],
+                "fields":output,"dimensions":[output[0].clone()],"measures":output[1..]}
+        }}
+    })
+}
+
+fn result_risks(wire: &Value) -> Vec<Diag> {
+    check(wire)
+        .into_iter()
+        .filter(|d| {
+            matches!(
+                d.rule.as_str(),
+                "warn.agg.count.type" | "warn.agg.inputField.shared"
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn agg_decompiles_typed_and_inputfield_errors_map_back_to_spec() {
     let spec = agg_spec();
@@ -316,4 +366,197 @@ fn aggtype_regression_keeps_legal_defaults_grouped_sum_mirror_overlap_and_text_m
         }
     });
     assert!(errors(&text_max).is_empty(), "{:?}", errors(&text_max));
+}
+
+#[test]
+fn agg_count_checks_result_metadata_without_rejecting_character_operands() {
+    for input in ["text_key", "amount"] {
+        for data_type in ["I", "N"] {
+            let wire = result_wire(vec![metric("count_key", input, "COUNT", data_type)]);
+            let ds = check(&wire);
+            assert!(ds.is_empty(), "{input}/{data_type}: {ds:?}");
+        }
+        for data_type in ["C", "D", "T", "P", "M", "X", "J", "U"] {
+            let wire = result_wire(vec![metric("count_key", input, "COUNT", data_type)]);
+            let ds = check(&wire);
+            assert!(ds.iter().all(Diag::is_warning), "{ds:?}");
+            let risks = result_risks(&wire);
+            assert_eq!(risks.len(), 1, "{input}/{data_type}: {ds:?}");
+            assert_eq!(risks[0].rule, "warn.agg.count.type");
+            assert_eq!(risks[0].path, "/dataFlow/nodes/agg/fields/1/dataType");
+            assert!(risks[0].message.contains("integer result"), "{risks:?}");
+            assert!(risks[0].message.contains("deployed build"), "{risks:?}");
+        }
+    }
+}
+
+#[test]
+fn agg_count_risk_ignores_hidden_filtered_expression_group_and_mirror_metadata() {
+    for exemption in ["hidden", "filtered", "expression", "group", "mirror"] {
+        let mut wire = result_wire(vec![metric("count_key", "text_key", "COUNT", "C")]);
+        let agg = &mut wire["dataFlow"]["nodes"]["agg"];
+        match exemption {
+            "hidden" => agg["fields"][1]["hidden"] = json!(true),
+            "filtered" => agg["fields"][1]["invalid"] = json!(true),
+            "expression" => agg["fields"][1]["exp"] = json!("tostr(count([text_key]))"),
+            "group" => agg["groupFields"] = json!(["group_key", "count_key"]),
+            "mirror" => agg["fields"][1]["dataType"] = json!("I"),
+            _ => unreachable!(),
+        }
+        assert!(
+            result_risks(&wire).is_empty(),
+            "{exemption}: {:?}",
+            check(&wire)
+        );
+        assert!(errors(&wire).is_empty(), "{exemption}: {:?}", errors(&wire));
+    }
+
+    let mut restored = result_wire(vec![metric("count_key", "text_key", "COUNT", "C")]);
+    let field = &mut restored["dataFlow"]["nodes"]["agg"]["fields"][1];
+    field["invalid"] = json!(true);
+    field["isOriginalFieldInvalid"] = json!(true);
+    assert_eq!(result_risks(&restored).len(), 1, "{:?}", check(&restored));
+
+    // Unknown or malformed codes already have their own type diagnostics.
+    for data_type in ["Z", "VARCHAR", ""] {
+        let wire = result_wire(vec![metric("count_key", "text_key", "COUNT", data_type)]);
+        assert!(
+            result_risks(&wire).is_empty(),
+            "{data_type}: {:?}",
+            check(&wire)
+        );
+    }
+}
+
+#[test]
+fn agg_shared_direct_aggregate_inputs_warn_once_per_extra_output() {
+    let wire = result_wire(vec![
+        metric("maximum", "amount", "MAX", "N"),
+        metric("total", "AMOUNT", "SUM", "N"),
+        metric("minimum", "amount", "MIN", "N"),
+    ]);
+    let ds = check(&wire);
+    assert!(ds.iter().all(Diag::is_warning), "{ds:?}");
+    let risks = result_risks(&wire);
+    assert_eq!(risks.len(), 2, "{ds:?}");
+    assert!(risks.iter().all(|d| d.rule == "warn.agg.inputField.shared"));
+    assert_eq!(risks[0].path, "/dataFlow/nodes/agg/fields/2/inputField");
+    assert_eq!(risks[1].path, "/dataFlow/nodes/agg/fields/3/inputField");
+    assert!(risks[0].message.contains("maximum"), "{risks:?}");
+    assert!(risks[0].message.contains("total"), "{risks:?}");
+    assert!(risks[0].message.contains("may collapse"), "{risks:?}");
+}
+
+#[test]
+fn agg_shared_inputs_follow_platform_unicode_name_folding() {
+    let mut wire = result_wire(vec![
+        metric("maximum", "straße", "MAX", "N"),
+        metric("total", "STRASSE", "SUM", "N"),
+    ]);
+    wire["dataFlow"]["nodes"]["src"]["fields"][2]["name"] = json!("straße");
+    assert!(errors(&wire).is_empty(), "{:?}", check(&wire));
+    assert_eq!(result_risks(&wire).len(), 1, "{:?}", check(&wire));
+}
+
+#[test]
+fn agg_shared_input_risk_excludes_independent_operands_and_nonaggregate_copies() {
+    for exemption in [
+        "independent",
+        "hidden",
+        "filtered",
+        "expression",
+        "group",
+        "default",
+    ] {
+        let mut wire = result_wire(vec![
+            metric("maximum", "amount", "MAX", "N"),
+            metric("total", "amount", "SUM", "N"),
+        ]);
+        let agg = &mut wire["dataFlow"]["nodes"]["agg"];
+        match exemption {
+            "independent" => agg["fields"][2]["inputField"] = json!("amount_copy"),
+            "hidden" => agg["fields"][2]["hidden"] = json!(true),
+            "filtered" => agg["fields"][2]["invalid"] = json!(true),
+            "expression" => agg["fields"][2]["exp"] = json!("sum([amount])"),
+            "group" => agg["groupFields"] = json!(["group_key", "total"]),
+            "default" => {
+                agg["fields"][2].as_object_mut().unwrap().remove("aggType");
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            result_risks(&wire).is_empty(),
+            "{exemption}: {:?}",
+            check(&wire)
+        );
+        assert!(errors(&wire).is_empty(), "{exemption}: {:?}", errors(&wire));
+    }
+
+    // A second metadata mirror is not a second executable output.
+    let mut mirror = result_wire(vec![metric("maximum", "amount", "MAX", "N")]);
+    mirror["dataFlow"]["nodes"]["agg"]["measures"]
+        .as_array_mut()
+        .unwrap()
+        .push(metric("total", "amount", "SUM", "N"));
+    assert!(result_risks(&mirror).is_empty(), "{:?}", check(&mirror));
+    assert!(errors(&mirror).is_empty(), "{:?}", errors(&mirror));
+}
+
+#[test]
+fn agg_shared_input_risk_does_not_replace_proven_structure_errors() {
+    let duplicate = result_wire(vec![
+        metric("same", "amount", "MAX", "N"),
+        metric("same", "amount", "SUM", "N"),
+    ]);
+    assert!(
+        result_risks(&duplicate).is_empty(),
+        "{:?}",
+        check(&duplicate)
+    );
+    assert!(
+        errors(&duplicate)
+            .iter()
+            .any(|d| d.rule == "field.duplicate" && d.path == "/dataFlow/nodes/agg/fields/2/name"),
+        "{:?}",
+        errors(&duplicate)
+    );
+
+    let missing = result_wire(vec![
+        metric("maximum", "absent", "MAX", "N"),
+        metric("total", "absent", "SUM", "N"),
+    ]);
+    assert!(result_risks(&missing).is_empty(), "{:?}", check(&missing));
+    assert_eq!(
+        errors(&missing)
+            .iter()
+            .filter(|d| d.rule == "field.inputField.missing")
+            .count(),
+        2,
+        "{:?}",
+        errors(&missing)
+    );
+}
+
+#[test]
+fn agg_result_risk_warnings_map_to_spec_paths_without_blocking_generation() {
+    let mut spec = agg_spec();
+    spec["nodes"][1]["fields"][1] = metric("count_key", "JYS", "COUNT", "C");
+    spec["nodes"][1]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(metric("maximum", "JYS", "MAX", "N"));
+    let ds = validate_spec(&spec);
+    assert!(ds.iter().all(Diag::is_warning), "{ds:?}");
+    assert!(
+        ds.iter()
+            .any(|d| d.rule == "warn.agg.count.type" && d.path == "/nodes/1/fields/1/dataType"),
+        "{ds:?}"
+    );
+    assert!(
+        ds.iter()
+            .any(|d| d.rule == "warn.agg.inputField.shared"
+                && d.path == "/nodes/1/fields/2/inputField"),
+        "{ds:?}"
+    );
+    assert!(generate(&spec).is_ok(), "{ds:?}");
 }

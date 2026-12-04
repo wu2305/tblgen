@@ -1,0 +1,118 @@
+# 保存与执行一致性：Issue #54 首批交付
+
+基线为 `main@87f627e604caadee4196416975b04c41ceb025f4`，对应 [Issue #54](https://cnb.cool/wu2305/tblgen/-/issues/54) 的 M0 和 M1。公开夹具全部是合成数据。它们没有经历真实设计器保存，不是酒店失败模型的原始快照。
+
+## 当前交付和未完成条件
+
+| 范围 | 本批交付 | 仍需取得的证据 |
+| --- | --- | --- |
+| M0：坏／好离线回放 | 固定六份模型、七组输入与独立结果、十二项坏响应；共享 CI 入口；保存快照与返回类型比较器 | 真实环境捕获工具不在本批内 |
+| CF-01：字符键 COUNT | 合法字符输入返回整数的对照；非数值输出声明告警；空值、空串、空表、左连接负控 | 普通保存与开启字段修改权限两条 W0→W1→W2 轨迹；同版本引擎返回类型 |
+| CF-02：同源 MAX/SUM | 常规 typed spec 的共享输入风险告警及独立复制对照；`2,3 → 最大值3、合计5` 三列合同 | 平台实际保留三列；保存后独立操作数没有重新合并 |
+| CF-08：阶段隔离 | 保存、执行、物理结果分栏；缺证据、版本错配不得通过；合成比较不升级为平台验收 | 真实设计器/后端构建与本地源码对齐，隔离提取后 catalog 和回读 |
+| M2～M6 | 沿用问题单，未由本批关闭 | Union、整图消费者回溯、保真修复、业务复算和内部平台 CI |
+
+## 一条命令回放
+
+先按仓库固定工具链构建，再使用同一二进制运行全部门禁：
+
+```sh
+cargo +1.100.1 build --locked
+TBLGEN="$PWD/target/debug/tblgen" python3 scripts/check_author.py
+```
+
+只跑本批两组门禁：
+
+```sh
+TBLGEN="$PWD/target/debug/tblgen" python3 scripts/test_save_consistency.py
+python3 scripts/test_save_evidence.py
+```
+
+第一组实际调用 `gen`／`author gen` 和 `check`，输出被测二进制 SHA-256。坏模型需要成功编译，并命中特定规则和路径；编译失败不能当作正确检出。第二组攻击差分、返回合同和阶段证据：错误类型即使返回正确数字也必须失败，缺类型即使零行也不能通过，错误版本不能由后续阶段重新标绿。两组都不发起任何平台写入或提取。
+
+固定夹具及每一正反例的目的见 [fixtures/save_consistency](../tests/fixtures/save_consistency/README.md)。作者接口只支持 SUM/COUNT，CF-02 因此使用常规 spec 的 MAX/SUM，没有改换待验收的聚合函数。
+
+## 两条新诊断
+
+| 规则 | 证据来源和范围 | 正确对照 |
+| --- | --- | --- |
+| `warn.agg.count.type` | 主 `fields` 中可见、未过滤、无表达式、非分组的显式 COUNT，其结果声明为已知非数值代码 | COUNT 的输入可以是字符；结果 `I` 或数值 `N` 不报此告警；显式表达式留给独立类型验证 |
+| `warn.agg.inputField.shared` | 单输入 Agg 中，不同可见直接聚合结果共用一个已知上游 `inputField`；每个后续结果报告一次 | 独立 AddField 操作数不报警；隐藏镜像、表达式和分组字段不作为重复消费证据 |
+
+两项都是风险告警，`check` 仍可退出 0。它们不证明某个部署版本必然发生丢列或类型漂移，也不证明没有告警的复杂表达式安全。已有结构错误保持原级别。隐式默认聚合和隐式字段来源没有新增推断。
+
+对比基线，字符 COUNT 声明为 C、共享输入的 MAX/SUM 都曾获得空诊断。修订后分别定位至 Agg 主字段的 `dataType` 和后一个 `inputField`；typed spec 上诊断映射回 `/nodes/.../fields/...`。合法 COUNT 和独立输入对照保持零诊断。
+
+## 完整保存快照差分
+
+```sh
+python3 scripts/save_consistency.py diff W0.tbl W1.tbl
+python3 scripts/save_consistency.py diff W1.tbl W2.tbl
+```
+
+返回 JSON 指出首个及其余差异的 JSON pointer。比较整个文档，包括主字段和镜像、字段顺序、可见性、输入绑定、聚合函数、Union 映射、原始血缘、`modifiedInfo`、物理字段和用户配置；不删除未知内容，不重建字段列表。
+
+默认只忽略 `/dataFlow/nodes/<节点>/lastModifyTime` 的非负整数变化、增加或移除。其他位置的同名键、字符或布尔值不会被忽略。平台补入其他元数据时先报告差异，不能把这些补入内容自动视为安全。
+
+阶段审阅支持一项精确、主动声明的属性动作：`/properties/modifyDbTableEnabled`。值必须是布尔值或不重复的 `field/index/constraint` 权限数组；不能放宽整个 properties 或字段对象。`modify-schema/W1` 必须从未开启字段修改到开启字段修改，声明的旧值、新值必须与快照一致。普通保存和第二次保存都不允许借此隐去变化。
+
+## 原始返回合同
+
+```sh
+python3 scripts/save_consistency.py result expected.json rows.stdout
+```
+
+`rows.stdout` 使用已有预览入口的原始 JSON 形状：`{"ok":true,"result":{"columns":[...],"rows":[...]}}`。不根据名称重排，不补缺列，不合并重复列，不从返回值猜测字段类型。`expected.json` 由独立预期编写，例如：
+
+```json
+{
+  "scope": "合成输入：同组两条非空字符键",
+  "fields": [
+    {"name": "groupkey", "dataType": "C", "driverType": "text"},
+    {"name": "key_count", "dataType": "I", "driverType": "int8"}
+  ],
+  "rows": [["g", 2]]
+}
+```
+
+此处 driverType 是示例驱动标识，必须按固定数据库／驱动的实际捕获值填写，不能从 tblgen 的 `I` 推断成 `int8`。捕获接口未返回驱动类型时保留未验证，不补造元数据。单独 `result` 可比较较窄的显式字段合同；阶段 `audit` 只有完整声明并返回驱动类型时，才允许执行比较达到 passed。
+
+原始列名、个数、顺序必须完全一致。声明的 `dataType`、`driverType`、长度、精度、物理名、角色和可空属性分别比较。缺元数据为 `unverified`，不一致为 `failed`，即使没有返回行也照样检查。
+
+行无排序承诺时比较带重复计数的多重集。NULL、零、布尔、字符串相互区分；I 必须是 JSON 整数，N 可用整数或精确 Decimal，但整数与小数 token 不互换。预期和实际均用精确 JSON 解码，不经过 float，不四舍五入；不同驱动编码需要另立明确合同。`nullable:false` 与预期 NULL 自相矛盾时拒绝输入。
+
+## W0/W1/W2 证据审阅
+
+```sh
+python3 scripts/save_consistency.py audit manifest.json
+```
+
+manifest 的字段如下：
+
+| 字段 | 内容 |
+| --- | --- |
+| `schema_version` | 整数 1 |
+| `case_id` | 当前合成或平台用例的稳定名称 |
+| `provenance` | `synthetic` 或 `platform`；合成来源始终保留此标签 |
+| `expected` | 上一节的独立返回合同 |
+| `baseline` | W0 的 `{path, sha256}`；SHA 必须对应原始文件字节 |
+| `versions` | `tblgen_commit`（40 位）、`tblgen_binary_sha256`（64 位）、`frontend_build`、`backend_build`、`database_dialect`、`database_version`、`model_version` |
+| `saves` | 可供审阅的 `ordinary/W1`、`ordinary/W2`、`modify-schema/W1`、`modify-schema/W2` 记录 |
+| `executions` | 可供审阅的 `W0` 及上述四个阶段的原始执行响应记录 |
+
+每份保存记录包含 `case_id`、`stage`、`parent_sha256`、`wire:{path,sha256}`、`versions`；只有 `modify-schema/W1` 可有 `intentional_changes:[{path,before,after}]`。每份执行记录包含 `case_id`、`stage`、`wire_sha256`、`response:{path,sha256}`、`versions`。路径相对于 manifest。未提供阶段不填假的 passed，留空后报告会列为 `not_run`。
+
+每个保存步骤检查前一快照 SHA；执行响应必须绑定对应 wire SHA。实际 wire 的根 `version` 还必须等于声明的 `model_version`，仅复制相同版本声明不能通过。前驱版本未核实时，同一路径后续阶段继承 `unverified`。响应哈希不符、case/stage 不匹配、读不到文件或缺失版本，都不能变为比较通过。不同版本取得的结果应分开建 manifest。
+
+当前工具只审阅本地提供的证据，不能独立证明提供者实际执行了保存或查询。它还没有物理提取捕获适配器，物理各阶段固定为 `not_run`，`platform_verified` 固定为 false；不会接受一段成功的查询响应代替 catalog 与提取回读。因此本版本 `audit` 整体返回 failed 或 unverified，不产生“平台全部通过”。
+
+三个命令统一：0 表示该比较合同通过，1 表示观察到不一致或仍有未验证项，2 表示输入／文件／合同格式错误。`audit` 因物理轨尚未实现总是非零，这是明确的覆盖边界；离线 CI 使用上面的两组回放测试，而非要求平台验收绿灯。
+
+## 首次平台验证的执行顺序
+
+1. 固定工具二进制、前后端构建、数据库版本及模型版本，核对可运行源码是否对应部署环境。
+2. 用合成数据分别建立普通保存和开启字段修改权限两条轨迹；每条保存后重新读取服务端 wire，重开后再次保存。
+3. 对每一份 W0/W1/W2 取得同版本编译和查询响应，保留原始列序、驱动类型及行值；COUNT 不得换成 COUNT(*)，MAX/SUM 必须各占一列。
+4. 在隔离项目和一次性 schema 增加提取适配器后，再核对 catalog、回读和第二次提取。现有查询预览不能补填这一步。
+
+通过以上实测才可关闭对应 M1 平台路径。M2 的 Union 与 M3 的消费者回溯继续按问题单推进，本批不自动修改存量业务模型。

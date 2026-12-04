@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
 use super::{err, warn};
-use crate::model::{cite, field_eq, Diag};
+use crate::model::{cite, field_eq, skipped_field, Diag};
 
 fn agg_source() -> String {
     format!(
@@ -43,10 +43,82 @@ fn upstream_names(node: &Value) -> HashSet<String> {
         .collect()
 }
 
-/// Agg checks limited to semantics observed to affect the server query. The
-/// executor reads the primary `fields` copy: node-level dimensions/measures
-/// and groupFieldsMap are designer/metadata mirrors in the tested path, so
-/// they are not treated as execution sources.
+/// Report visible, direct aggregate result risks from primary metadata. These
+/// warnings identify shapes needing save/query verification; they do not prove
+/// that a particular deployed designer rewrites a type or drops a column.
+fn check_result_risks(
+    diags: &mut Vec<Diag>,
+    node_key: &str,
+    fields: &[Value],
+    base: &str,
+    group_set: &HashSet<String>,
+    pred_fields: Option<&HashSet<String>>,
+) {
+    let count_source = "src/author/steps.rs COUNT metadata; docs/pr52-pr53-integration-review.md (Issue #54 CF-01)";
+    let shared_source = format!(
+        "{}; docs/author-foundation-preview.md; docs/pr52-pr53-integration-review.md (Issue #54 CF-02)",
+        cite::AGG_NODE
+    );
+    // Keep one earlier output per operand; never compare all pairs of fields.
+    let mut operands: HashMap<String, (usize, &str, &str)> = HashMap::new();
+    for (i, f) in fields.iter().enumerate() {
+        if hidden(f) || skipped_field(f) || has_exp(f) {
+            continue;
+        }
+        let (Some(name), Some(agg_type)) = (field_name(f), nonempty_str(f, "aggType")) else {
+            continue;
+        };
+        // Group membership wins over aggType in the observed contributor path.
+        if group_set.contains(&name.to_uppercase()) {
+            continue;
+        }
+
+        // COUNT accepts character operands. Only incompatible result metadata
+        // is evidence here; numeric N is also compatible with an integer count.
+        if agg_type.eq_ignore_ascii_case("COUNT") {
+            if let Some(data_type @ ("C" | "D" | "T" | "P" | "M" | "X" | "J" | "U")) =
+                nonempty_str(f, "dataType")
+            {
+                diags.push(warn(
+                    format!("{}/fields/{}/dataType", base, i),
+                    "agg.count.type",
+                    count_source,
+                    format!(
+                        "Agg node {:?} COUNT field {:?} declares nonnumeric dataType {:?}; COUNT has an integer result regardless of operand type (the author generator uses I). Saved metadata may introduce casts or downstream type mismatches; verify saved metadata and returned types on the deployed build",
+                        node_key, name, data_type
+                    ),
+                ));
+            }
+        }
+
+        let Some(input_field) = nonempty_str(f, "inputField") else {
+            continue;
+        };
+        let input_key = input_field.to_uppercase();
+        // Limit the shared-operand warning to a known single-input binding.
+        // Missing inputs are diagnosed separately; implicit and expression
+        // resolution are outside this bounded check.
+        if !pred_fields.is_some_and(|names| names.contains(&input_key)) {
+            continue;
+        }
+        let previous = operands.entry(input_key).or_insert((i, name, agg_type));
+        if previous.0 != i && !field_eq(previous.1, name) {
+            diags.push(warn(
+                format!("{}/fields/{}/inputField", base, i),
+                "agg.inputField.shared",
+                &shared_source,
+                format!(
+                    "Agg node {:?} fields/{} {:?} ({}) and fields/{} {:?} ({}) share inputField {:?}; name-keyed conversion may collapse or rebind these distinct outputs. Independent operands avoid this shared-input shape; verify saved metadata and returned columns on the deployed build",
+                    node_key, previous.0, previous.1, previous.2, i, name, agg_type, input_field
+                ),
+            ));
+        }
+    }
+}
+
+/// Structural errors use the primary `fields` copy observed in query execution;
+/// dimensions/measures and groupFieldsMap remain metadata mirrors in that path.
+/// Save-dependent result risks are warnings and require platform verification.
 pub(super) fn check_agg(
     diags: &mut Vec<Diag>,
     nodes_obj: &serde_json::Map<String, Value>,
@@ -172,5 +244,13 @@ pub(super) fn check_agg(
                 }
             }
         }
+        check_result_risks(
+            diags,
+            node_key,
+            fields,
+            base,
+            &group_set,
+            pred_fields.as_ref(),
+        );
     }
 }
