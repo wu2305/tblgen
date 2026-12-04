@@ -37,6 +37,8 @@ tblgen check projects/P
 
 从上游模型和固定输出合同生成单表加工时可使用 `tblgen author gen model.author.json -o target.tbl`。通过 `author schema` 查询语法，`author explain` 检查列绑定与类型，`author spec` 查看 lowered spec。参见[作者格式](docs/author.md)及[完整合成样例](examples/orders.author.json)。
 
+`author gen` 在最终输入仍有非契约列时生成末端筛选。已有 `.tbl` 的 `check` 按顶层维度/度量合同、可推导的 Select 步骤和左/全关联输入，使用 `warn.output.refresh.passthrough` 提示刷新 Output 时可能带入的额外字段。Output 的字段缓存缺失或过时时仍按顶层合同检查；遇到未知步骤或歧义绑定，只保留能够证明的字段信息。累计推导超过 65,536 个列名或 16 MiB 列名文本时，以 `warn.output.refresh.limit` 明确报告尚未验证。实机刷新和物理表结构需要独立验证。页面“原始字段”中的 `[节点].[字段]` 是血缘标签；不同度量可以显示同一标签，应按逻辑字段名和物理列名分别核对。
+
 ### 多表、复合键与 Ods
 
 ```sh
@@ -100,7 +102,7 @@ python3 -m venv .ci-venv
 TBLGEN="$PWD/target/release/tblgen" .ci-venv/bin/python scripts/check_author.py
 ```
 
-统一入口要求显式 `TBLGEN` 并打印二进制 SHA；无效路径或 Python `-O` 直接失败。它运行八套离线检查，包括独立 JSON Schema 校验、逐步行值解释器、预览验收负控，以及必须先取得真实拒读证据的权限检查。无法建立权限条件时失败，不以跳过断言视为通过。它不连接实际业务服务。
+统一入口要求显式 `TBLGEN` 并打印二进制 SHA；无效路径或 Python `-O` 直接失败。它运行九套离线检查，包括独立 JSON Schema 校验、逐步行值解释器、预览验收负控、输出刷新合同检查，以及必须先取得真实拒读证据的权限检查。刷新检查按显式步骤计算列集合和样本值，并验证删除末端 `RemoveField` 的变异模型会失败；Select/Output 的字段快照不充当隐式裁剪。无法建立权限条件时失败，不以跳过断言视为通过。这些检查使用合成数据，真实业务服务另行验收。
 
 十九项通用引擎预览与酒店原合同是两组验收。[酒店只读重放入口](docs/hotel-preview-acceptance.md) 固定日经营/渠道、原合同/DEV 对齐变体四项，保存原始响应、输入哈希和未验证状态；离线 mock 通过不能关闭酒店验收。
 

@@ -36,6 +36,40 @@ fn wire_errors(tbl: &Value) -> Vec<Diag> {
     check(tbl).into_iter().filter(|d| !d.is_warning()).collect()
 }
 
+#[test]
+fn refresh_tracks_left_join_inputs_not_repeated_original_field_labels() {
+    let field = |name: &str| {
+        json!({"name":name,"dataType":"I","isDimension":false,
+        "originalNode":"fact","originalField":"amount"})
+    };
+    let mut amount = field("income");
+    amount["inputField"] = json!("amount");
+    amount["inputNode"] = json!("left");
+    let mut model = json!({"measures":[field("income")], "dataFlow":{"nodes":{
+        "left":{"id":"left","alias":"left","type":"ModelTable","fields":[field("amount"),field("key")]},
+        "right":{"id":"right","alias":"right","type":"ModelTable","fields":[field("key")]},
+        "j":{"id":"j","type":"Join","inputNodes":["left","right"],"fields":[amount],
+             "joinConditions":[{"joinType":"LeftJoin","leftTable":"left","rightTable":"right","clauses":[]}]},
+        "s":{"id":"s","type":"Select","inputNodes":["j"],"fields":[field("income")]},
+        "default":{"id":"default","type":"Output","inputNodes":["s"],"fields":[field("income")]}
+    }}});
+    let warnings = |m: &Value| {
+        check(m)
+            .into_iter()
+            .filter(|d| d.rule == "warn.output.refresh.passthrough")
+            .collect::<Vec<_>>()
+    };
+    let before = warnings(&model);
+    assert_eq!(before.len(), 1);
+    assert!(
+        before[0].message.contains("[\"key\", \"key(1)\"]"),
+        "{before:?}"
+    );
+    model["dataFlow"]["nodes"]["s"]["steps"] =
+        json!([{"type":"RemoveField","fields":["KEY","key(1)"]}]);
+    assert!(warnings(&model).is_empty());
+}
+
 fn assert_single_diag<'a>(diags: &'a [Diag], rule: &str, path: &str, warning: bool) -> &'a Diag {
     let matches: Vec<_> = diags
         .iter()
