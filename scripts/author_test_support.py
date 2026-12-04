@@ -39,7 +39,9 @@ def encode_json(value, level=0):
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise ValueError("non-finite JSON decimal")
-        return str(value)
+        token = str(value)
+        # Decimal("2e0") prints as "2". Keep its decimal token kind on reread.
+        return token + "e0" if token.lstrip("-").isdigit() else token
     if isinstance(value, dict):
         if not value:
             return "{}"

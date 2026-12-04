@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from author_test_support import ROOT, encode_json
+from author_test_support import ROOT, decode_json, encode_json
 from save_consistency import (
     SAVE_PARENTS, VERSION_KEYS, WIRE_STAGES, audit_bundle, compare_result, compare_wire,
 )
@@ -163,6 +163,32 @@ class SaveEvidence(unittest.TestCase):
         wanted["rows"] = [["A", None]]
         with self.assertRaises(ValueError):
             compare_result(response(wanted), wanted)
+
+    def test_exponent_zero_remains_decimal_in_diff_and_replayed_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after = Path(tmp) / "before.json", Path(tmp) / "after.json"
+            command = [sys.executable, "-B", str(ROOT / "scripts/save_consistency.py")]
+            before.write_text('{"n":2e0,"z":-0e0}')
+            after.write_text('{"n":2,"z":0}')
+            diff = subprocess.run([*command, "diff", before, after], capture_output=True)
+            self.assertEqual(diff.returncode, 1)
+            changes = decode_json(diff.stdout)["differences"]
+            self.assertEqual([c["path"] for c in changes], ["/n", "/z"])
+            for change, expected in zip(changes, ("2", "-0")):
+                self.assertIs(type(change["before"]), Decimal)
+                self.assertEqual(change["before"].as_tuple(), Decimal(expected).as_tuple())
+                self.assertIs(type(change["after"]), int)
+
+            wanted = {"scope": "exact numerical tokens", "fields": [{"name": "n", "dataType": "N"}],
+                      "rows": [[decode_json("2e0")]]}
+            before.write_text(encode_json(wanted))
+            raw = response(wanted)
+            for actual, code in ((2, 1), (Decimal("2e0"), 0)):
+                with self.subTest(actual=repr(actual)):
+                    raw["result"]["rows"] = [[actual]]
+                    after.write_text(encode_json(raw))
+                    result = subprocess.run([*command, "result", before, after], capture_output=True)
+                    self.assertEqual(result.returncode, code, result.stdout)
 
     def bundle(self, work):
         def pin(name, content):
