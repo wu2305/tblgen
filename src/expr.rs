@@ -75,7 +75,7 @@ pub fn syntax_issue(expression: &str) -> Option<SyntaxIssue> {
                             slash_count += 1;
                             pos -= 1;
                         }
-                        if slash_count % 2 == 0 {
+                        if slash_count.is_multiple_of(2) {
                             i += 1;
                             closed = true;
                             break;

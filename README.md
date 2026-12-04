@@ -95,10 +95,11 @@ Ods 的 `--source-*` 属于源 DbTable，`--table/--schema/--datasource` 属于�
 
 维护者可运行 `cargo test --locked` 和 `cargo build --release --locked --target <TARGET>`。交叉编译需要相应目标标准库和链接器；发布前在目标系统运行 `schema` 及 `gen → check` 冒烟测试。
 
-仓库通过 `rust-toolchain.toml` 固定 Rust 1.100.1 和 rustfmt。普通分支及发布标签都运行格式、Rust 和统一离线门禁；标签门禁直接测试待上传的 Linux 二进制。Linux/POSIX 上的本地复跑方式：
+仓库通过 `rust-toolchain.toml` 固定 Rust 1.100.1、rustfmt 和 Clippy。分支推送和发布标签都会检查格式，对所有 Cargo 目标执行 Clippy 默认 lint 组检查，并运行 Rust 测试和统一离线门禁。标签门禁直接测试待上传的 Linux 二进制。维护者可在 Linux/POSIX 上运行以下命令。
 
 ```sh
 cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D clippy::all
 cargo test --locked
 cargo build --release --locked
 python3 -m venv .ci-venv

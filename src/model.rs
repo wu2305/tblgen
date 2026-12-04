@@ -101,6 +101,14 @@ pub(crate) fn field_eq(a: &str, b: &str) -> bool {
     a.to_uppercase() == b.to_uppercase()
 }
 
+/// Shared predicate for the spec and wire forms of `warn.extract.dbfield`.
+pub(crate) fn has_ascii_dbfield(field: &Value) -> bool {
+    field
+        .get("dbfield")
+        .and_then(Value::as_str)
+        .is_some_and(|name| !name.trim().is_empty() && name.is_ascii())
+}
+
 pub(crate) const NODE_INPUT_ARITY_RULE: &str = "err.dataflow.node.input";
 
 /// Hard arity constraints also protect field computation, which can index the

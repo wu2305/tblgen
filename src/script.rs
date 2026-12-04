@@ -423,10 +423,9 @@ fn quoted_len(src: &str, quote: char) -> usize {
             c if c == quote => return i + 2,
             '\r' | '\n' if quote != '`' => return i + 1,
             '\\' => {
-                if matches!(chars.next(), Some((_, '\r')))
-                    && matches!(chars.peek(), Some((_, '\n')))
-                {
-                    chars.next();
+                let escaped = chars.next();
+                if matches!(escaped, Some((_, '\r'))) {
+                    chars.next_if(|&(_, next)| next == '\n');
                 }
             }
             _ => {}
@@ -519,7 +518,7 @@ fn has_loop(code: &str) -> bool {
         while let Some(off) = code[start..].find(kw) {
             let at = start + off;
             start = at + kw.len();
-            let before_ok = code[..at].chars().next_back().map_or(true, |c| !is_word(c));
+            let before_ok = code[..at].chars().next_back().is_none_or(|c| !is_word(c));
             if before_ok && code[at + kw.len()..].trim_start().starts_with('(') {
                 return true;
             }
@@ -612,6 +611,10 @@ mod tests {
         assert!(code.contains(r#"门\'店 "A" \\ //"#));
         assert!(code.contains("// /* */ {fields}"));
         assert_eq!(code.lines().count(), src.lines().count());
+        assert_eq!(
+            strip_comments("'a\\\r\n//quoted'; //comment"),
+            "'a\\\r\n//quoted'; "
+        );
     }
 
     #[test]

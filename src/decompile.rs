@@ -436,6 +436,7 @@ fn first_difference(expected: &Value, actual: &Value, path: &str) -> Option<Stri
     Some(path.to_string())
 }
 
+/// Return `None` when generated form cannot represent this table, so the caller can archive it.
 fn try_generated(tbl: &Value, diags: &mut Vec<Diag>) -> Option<Value> {
     let mut spec = Map::new();
     spec.insert("format".into(), Value::from(1));
@@ -561,55 +562,43 @@ fn try_generated(tbl: &Value, diags: &mut Vec<Diag>) -> Option<Value> {
     let mut first_output_seen = false;
 
     for (key, body) in nodes_obj {
-        match node_to_spec(key, body, &mut first_output_seen, diags) {
-            Some(mut sn) => {
-                // Ods stores the output's declared physical schema at the
-                // top level while its Output node often has no fields.
-                // Make that schema editable internally; a wire hint below
-                // keeps the original Output omission on emission.
-                if key == "default"
-                    && sn.get("type").and_then(Value::as_str) == Some("Output")
-                    && body.get("fields").is_none()
-                    && tbl
-                        .pointer("/properties/modelDataType")
-                        .and_then(Value::as_str)
-                        == Some("Ods")
-                {
-                    let mut fields = Vec::new();
-                    for part in ["dimensions", "measures"] {
-                        if let Some(value) = tbl.get(part) {
-                            if !fields_fit_schema(value) {
-                                return None;
-                            }
-                            fields.extend(value.as_array()?.iter().cloned());
-                        }
+        let mut sn = node_to_spec(key, body, &mut first_output_seen, diags)?;
+        // Ods stores the output's declared physical schema at the
+        // top level while its Output node often has no fields.
+        // Make that schema editable internally; a wire hint below
+        // keeps the original Output omission on emission.
+        if key == "default"
+            && sn.get("type").and_then(Value::as_str) == Some("Output")
+            && body.get("fields").is_none()
+            && tbl
+                .pointer("/properties/modelDataType")
+                .and_then(Value::as_str)
+                == Some("Ods")
+        {
+            let mut fields = Vec::new();
+            for part in ["dimensions", "measures"] {
+                if let Some(value) = tbl.get(part) {
+                    if !fields_fit_schema(value) {
+                        return None;
                     }
-                    sn.as_object_mut()?
-                        .insert("fields".into(), Value::Array(fields));
+                    fields.extend(value.as_array()?.iter().cloned());
                 }
-                spec_nodes.push(sn)
             }
-            None => return None, // unconvertible node body -> archive
+            sn.as_object_mut()?
+                .insert("fields".into(), Value::Array(fields));
         }
+        spec_nodes.push(sn);
     }
     spec.insert("nodes".into(), Value::Array(spec_nodes));
 
     // subProcesses
     if let Some(sp) = flow.get("subProcesses") {
-        if let Some(spobj) = sp.as_object() {
-            let mut items = Map::new();
-            for (key, item) in spobj {
-                match subprocess_to_spec(item) {
-                    Some(v) => {
-                        items.insert(key.clone(), v);
-                    }
-                    None => return None,
-                }
-            }
-            spec.insert("subProcesses".into(), Value::Object(items));
-        } else {
-            return None; // malformed subProcesses -> archive
+        let mut items = Map::new();
+        for (key, item) in sp.as_object()? {
+            let subprocess = subprocess_to_spec(item)?;
+            items.insert(key.clone(), subprocess);
         }
+        spec.insert("subProcesses".into(), Value::Object(items));
     }
     // other dataFlow keys cannot be expressed -> archive
     for k in flow.as_object()?.keys() {
@@ -642,7 +631,7 @@ fn try_generated(tbl: &Value, diags: &mut Vec<Diag>) -> Option<Value> {
     Some(Value::Object(spec))
 }
 
-fn spec_raw_map<'a>(spec: &'a mut Map<String, Value>) -> &'a mut Map<String, Value> {
+fn spec_raw_map(spec: &mut Map<String, Value>) -> &mut Map<String, Value> {
     if !spec.contains_key("raw") {
         spec.insert("raw".into(), Value::Object(Map::new()));
     }
@@ -657,9 +646,7 @@ fn node_to_spec(
     first_output_seen: &mut bool,
     diags: &mut Vec<Diag>,
 ) -> Option<Value> {
-    let Some(bobj) = body.as_object() else {
-        return None;
-    };
+    let bobj = body.as_object()?;
     let ty = bobj.get("type").and_then(Value::as_str).unwrap_or("");
     let is_first_output = ty == "Output" && !*first_output_seen;
     if ty == "Output" {
@@ -919,9 +906,7 @@ fn step_payloads_fit(o: &serde_json::Map<String, Value>, ty: &str) -> bool {
 }
 
 fn subprocess_to_spec(item: &Value) -> Option<Value> {
-    let Some(iobj) = item.as_object() else {
-        return None;
-    };
+    let iobj = item.as_object()?;
     let mut m = Map::new();
     let mut raw = Map::new();
     for (k, v) in iobj {

@@ -437,48 +437,6 @@ fn check_one(target: &CheckTarget) -> FileOutcome {
     }
 }
 
-#[cfg(test)]
-mod check_discovery_tests {
-    use super::*;
-
-    #[test]
-    fn directory_iteration_keeps_named_entries_and_reports_unnamed_errors() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-        let entry = fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
-        let entry_path = entry.path();
-        let entries = [
-            Err(io::Error::other("entries unavailable")),
-            Ok(entry),
-            Err(io::Error::other("directory entry unavailable")),
-        ];
-        let mut targets = Vec::new();
-        let named = directory_entries(&dir, entries.into_iter(), &mut targets);
-
-        assert_eq!(named.len(), 1);
-        assert_eq!(named[0].0, entry_path);
-        assert!(named[0].1.is_ok());
-        assert_eq!(targets.len(), 2);
-        for (target, message) in targets
-            .iter()
-            .zip(["directory entry unavailable", "entries unavailable"])
-        {
-            let FileOutcome::Err {
-                report,
-                io_error: true,
-            } = check_one(target)
-            else {
-                panic!("expected a directory I/O outcome");
-            };
-            assert_eq!(report.file, dir.display().to_string());
-            assert_eq!(report.errors[0].rule, "io");
-            assert_eq!(
-                report.errors[0].message,
-                format!("{}: {}", dir.display(), message)
-            );
-        }
-    }
-}
-
 fn parse_jobs_value(v: &str) -> Result<usize, String> {
     let n = v
         .parse::<usize>()
@@ -871,4 +829,46 @@ fn run_new(args: &[String]) -> Result<ExitCode, String> {
     }
     write_exclusive_all(&writes)?;
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod check_discovery_tests {
+    use super::*;
+
+    #[test]
+    fn directory_iteration_keeps_named_entries_and_reports_unnamed_errors() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        let entry = fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+        let entry_path = entry.path();
+        let entries = [
+            Err(io::Error::other("entries unavailable")),
+            Ok(entry),
+            Err(io::Error::other("directory entry unavailable")),
+        ];
+        let mut targets = Vec::new();
+        let named = directory_entries(&dir, entries.into_iter(), &mut targets);
+
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].0, entry_path);
+        assert!(named[0].1.is_ok());
+        assert_eq!(targets.len(), 2);
+        for (target, message) in targets
+            .iter()
+            .zip(["directory entry unavailable", "entries unavailable"])
+        {
+            let FileOutcome::Err {
+                report,
+                io_error: true,
+            } = check_one(target)
+            else {
+                panic!("expected a directory I/O outcome");
+            };
+            assert_eq!(report.file, dir.display().to_string());
+            assert_eq!(report.errors[0].rule, "io");
+            assert_eq!(
+                report.errors[0].message,
+                format!("{}: {}", dir.display(), message)
+            );
+        }
+    }
 }

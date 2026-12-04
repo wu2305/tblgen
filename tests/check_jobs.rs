@@ -162,7 +162,7 @@ fn check_jobs_matches_serial_on_mixed_tree() {
     assert_eq!(arr.len(), files.len());
     assert!(serial.status.code() != Some(0), "mixed tree should fail");
     assert!(
-        serial.stderr.len() > 0,
+        !serial.stderr.is_empty(),
         "io/invalid-json files log to stderr"
     );
 }
@@ -174,9 +174,10 @@ fn check_jobs_directory_and_exclude() {
     build_tree(&sb);
     let root = sb.path("proj").display().to_string();
 
-    let serial = run(bin, &check_args(&[root.clone()], Some("1")));
+    let paths = std::slice::from_ref(&root);
+    let serial = run(bin, &check_args(paths, Some("1")));
     for jobs in ["2", "4"] {
-        let par = run(bin, &check_args(&[root.clone()], Some(jobs)));
+        let par = run(bin, &check_args(paths, Some(jobs)));
         assert_same(&serial, &par, &format!("dir jobs={}", jobs));
     }
 
@@ -378,8 +379,9 @@ fn check_jobs_unreadable_file() {
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
     }
     let fs_str = f.display().to_string();
-    let serial = run(bin, &check_args(&[fs_str.clone()], Some("1")));
-    let par = run(bin, &check_args(&[fs_str.clone()], Some("4")));
+    let paths = std::slice::from_ref(&fs_str);
+    let serial = run(bin, &check_args(paths, Some("1")));
+    let par = run(bin, &check_args(paths, Some("4")));
     assert_same(&serial, &par, "unreadable");
     #[cfg(unix)]
     {

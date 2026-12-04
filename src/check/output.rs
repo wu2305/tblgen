@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use super::{err, projection::parse_qualified, src, warn};
-use crate::model::{cite, evolve_names, ptr_escape, skipped_field, Diag};
+use crate::model::{cite, evolve_names, has_ascii_dbfield, ptr_escape, skipped_field, Diag};
 
 // Cumulative limits include cached layouts and names being expanded. They
 // bound this optional analysis; exceeding either is reported as unverified.
@@ -793,20 +793,13 @@ fn check_dbfield_entry(diags: &mut Vec<Diag>, v: &Value, base: &str, idx: usize)
             }
         }
         Value::Object(o) => {
-            if looks_like_field(o) {
-                let ok = o
-                    .get("dbfield")
-                    .and_then(Value::as_str)
-                    .map(|s| !s.trim().is_empty() && s.chars().all(|c| c.is_ascii()))
-                    .unwrap_or(false);
-                if !ok {
-                    diags.push(warn(
-                        format!("{}/{}/dbfield", base, idx),
-                        "extract.dbfield",
-                        &src(cite::LOADER, "1406", "DwTableLoader#toList"),
-                        "extractDataEnabled is set but this output field has no ASCII dbfield",
-                    ));
-                }
+            if looks_like_field(o) && !has_ascii_dbfield(v) {
+                diags.push(warn(
+                    format!("{}/{}/dbfield", base, idx),
+                    "extract.dbfield",
+                    &src(cite::LOADER, "1406", "DwTableLoader#toList"),
+                    "extractDataEnabled is set but this output field has no ASCII dbfield",
+                ));
             }
             for k in PARTITION_CONTAINERS {
                 if let Some(Value::Array(arr)) = o.get(k) {
