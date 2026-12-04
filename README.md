@@ -35,6 +35,8 @@ tblgen check projects/P
 
 从上游模型和固定输出合同生成单表加工时可使用 `tblgen author gen model.author.json -o target.tbl`。通过 `author schema` 查询语法，`author explain` 检查列绑定与类型，`author spec` 查看 lowered spec。参见[作者格式](docs/author.md)及[完整合成样例](examples/orders.author.json)。
 
+`author gen` 在最终输入仍有非契约列时生成末端筛选。已有 `.tbl` 的 `check` 会用 `warn.output.refresh.passthrough` 提示设计器刷新 Output 时可能带入的字段：检查末端已知输入、可推导的 Select 步骤，以及左/全关联两侧已知的字段。该告警不修改模型，也不是物理表检查。页面“原始字段”中的 `[节点].[字段]` 是血缘标签；不同度量可以显示同一标签，应按逻辑字段名和物理列名分别核对。
+
 ### 多表、复合键与 Ods
 
 ```sh

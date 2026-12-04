@@ -272,7 +272,9 @@ pub(super) fn prepare_output(plan: &mut Plan, node: &mut Value, bindings: &[Valu
         .filter(|c| !retained.contains(&c.name().to_uppercase()))
         .map(Column::name)
         .collect();
-    if prefix == fields.len() && !drop.iter().any(|n| targets.contains_key(&n.to_uppercase())) {
+    // Designer Output.getFields() starts from *all* predecessor fields on
+    // refresh. A correctly ordered Output declaration alone is not a fence.
+    if prefix == fields.len() && drop.is_empty() {
         return;
     }
 

@@ -103,17 +103,28 @@
           "inputNode": "orders"
         },
         {
+          "name": "门店键(1)",
+          "inputField": "门店键",
+          "inputNode": "stores"
+        },
+        {
           "name": "门店名称",
           "inputNode": "stores"
         }
       ]
     },
     {
+      "key": "project",
+      "type": "Select",
+      "inputs": ["joined"],
+      "steps": [{"type": "RemoveField", "fields": ["门店键(1)"]}]
+    },
+    {
       "key": "out",
       "type": "Output",
       "alias": "out",
       "inputs": [
-        "joined"
+        "project"
       ]
     }
   ]
