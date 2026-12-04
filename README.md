@@ -73,6 +73,8 @@ Ods 的 `--source-*` 属于源 DbTable，`--table/--schema/--datasource` 属于�
 
 `decompile` 优先生成可编辑 nodes，并以受限 `wire` 提示保留已支持的保存表示；真实冲突或未知内容仍保真回退。stderr JSON 给出 rawNode/archive 的原因和位置，stdout 的规格结构不变。不要通过删除未知属性来强迫 typed 反解。
 
+归档使用 `dataFlow.nodes` 的键作为节点 ID。遇到空键或非对象节点体时，`decompile` 会在对应的输入路径报告结构错误并以退出码 1 结束。
+
 保存形式的提示不会覆盖新推导的字段值：省略属性带有原推导值作为 guard，值变化后重新输出。Output 的可选 `originPolicy: "creation"` 支持设计器记录计算列/宽转长列出生节点的写法，只从直接 typed 前驱的 AddField 或 ColToRow headers 推导；默认血缘规则保持不变，旧 `original*` 声明不能作为证明。
 
 `archive`/`rawTable` 不重推导字段。它们的 spec 检查也不能替代产物检查：修改后先 `gen`，再检查生成的 `.tbl`。表达式检查只识别括号、引号、注释等词法错误，不解析 SQL、验证函数或判断 NULL 语义；typed spec 的确定错误为 `err.exp.syntax`，wire 上为 `warn.exp.syntax`。

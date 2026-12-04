@@ -665,7 +665,10 @@ fn generated_form_schema() -> Value {
 
 fn archive_form_schema() -> Value {
     let node_entry = obj(
-        props(&[("id", str_s()), ("body", any_obj())]),
+        props(&[
+            ("id", json!({"type": "string", "minLength": 1})),
+            ("body", any_obj()),
+        ]),
         &["id", "body"],
     );
     let archive = obj(
