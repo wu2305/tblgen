@@ -1,6 +1,8 @@
 # DataFlow 制作端：4.19.0 落盘契约审核
 
-基线：tblgen `66f9d34`，本地 BI `6f9b58c5248`。这是对当前生成路径的审核，不是对两个业务模型结果集等价性的验证。仅运行离线 CLI，未运行 BI 服务、SQL 或提取任务。
+历史基线：tblgen `66f9d34`，本地 BI `6f9b58c5248`。本文保留当时生成路径的审核及复现记录，不是当前 main 的开放缺陷清单，也不是对两个业务模型结果集等价性的验证。当时仅运行离线 CLI，未运行 BI 服务、SQL 或提取任务。
+
+2026-12-03 状态补注：下文的字段目录发现问题已由 `3d1add440af25f9855d480bb1d3246a679f01854` 修复并进入 `main@68c9515`。`new::read_input` 递归读取合法目录/层次的 children；有效 Output 缓存只恢复顺序，不增删字段。现有回归为 `read_input_folder_with_stray_type_is_not_a_field` 和 `read_input_folders_order_and_stale_cache`。其他历史结论须按对应提交、当前实现与测试分别判断，不因保留本文而重新立项。
 
 ## 分析起点与证据优先级
 
@@ -61,4 +63,4 @@
 1. **修执行语义，不要把显式来源全部删除（P1）。** `src/new.rs:187-193,222-241` 对直接 ModelTable 输入写四个血缘键；实验 `build_model.py:16-20` 把同一模式用于多级 Join。以 `维修工单号` 为例：`flt_main` 已记录原点 `src_main`，`join_labor` 把直接输入和原点都写成了 `flt_main`。应把直接来源与沿继承链传播的原点分开；新计算字段以产生它的节点为边界 (`dwbuilder.ts:16694-16719`)。种子两输入都有 `车辆VIN`，当前 DSL 取第一个匹配项；仅凭列名无法知道业务要左列还是右列。Join 在同名或改名时保留显式来源，Union 按映射行绑定，普通单输入 Distinct 同名字段可继承，不要求统一补 `inputNode`。对不可判定的列给诊断，不臆造原点。与原 P1 中的 AddField、节点 filter 一起以查询语义验收。
 2. **明确物理输出列契约（P2）。** DSL 可继承上游 `dbfield`，不能单独覆盖输出物理名。无冒号的 `name=dbfield` 被当作完整上游名字查找 (`src/new.rs:37-42`)，带 `:TYPE` 的显式形式在 `235-240` 被拒；script 的显式字段语法则要求 ASCII 标识符。DataFlow 表级字段没有 `dbfield` 时后端回退到 `name` (`DwTableLoader.java:1884-1893`)，这不是后端禁止中文列名。建议支持只覆盖 Output 的物理名、保持上游类型和匹配键不变；`--extract true` 时对未指定且不符合目标命名约定的有效物理名提示，不盲目拼音化，不普遍拒绝中文。
 3. **补 typed 默认版本，但区分检查与实际升级（P2）。** 本地 `/private/tmp/tblgen-review/corpus.json` 中 1,062 个不同路径均可解析且带版本；其中 614 份是 `4.19.0`，该清单并非本文限定的 BI 测试集。默认值仍取当前 `tbl` 文件类型注册值，不取样本最大值或产品号。`DwTableLoader.java:167-186` 受仓库就绪、文件 ID、对象存在及文件类型限制；即便转交 `upgradeFileContent`，没有匹配处理器也原样返回 (`MetaServiceRepositoryImpl.java:406-423`)。不能断言每次加载都会执行格式迁移，也不能承诺补 `4.19.0` 一定绕过分派。
-4. **最后做保存形状清理；把字段发现单列。** 对无操作 Select，`src/new.rs:275-276,287-293` 写 `steps:[]`；即使 seed 省略，`src/gen.rs:3190-3214` 仍会写空数组和计数。应修共同的 emitter。平铺表按维度后度量读取 (`src/new.rs:164-178`) 与 Java 的表级字段顺序一致 (`DwTableLoader.java:1458-1484`)；和上游 Output 节点 `fields` 顺序不同不等于丢失标准模型顺序。更实质的独立问题是 `read_input` 只扫一层，遇到字段目录时不收集 `children`，而 Java 会递归 (`DwTableLoader.java:1738-1748`)；回归用例应断言列存在，不只是比较顺序。
+4. **最后做保存形状清理；把字段发现单列。** 对无操作 Select，当时 `src/new.rs:275-276,287-293` 写 `steps:[]`；即使 seed 省略，当时 `src/gen.rs:3190-3214` 仍会写空数组和计数。应修共同的 emitter。平铺表按维度后度量读取 (`src/new.rs:164-178`) 与 Java 的表级字段顺序一致 (`DwTableLoader.java:1458-1484`)；和上游 Output 节点 `fields` 顺序不同不等于丢失标准模型顺序。当时 `read_input` 只扫一层，遇到字段目录时不收集 `children`，而 Java 会递归 (`DwTableLoader.java:1738-1748`)。**该字段发现问题现已由 `3d1add4` 关闭**，回归同时断言列存在及保存顺序，见文首补注。

@@ -116,8 +116,17 @@ pub(super) fn apply(plan: &mut Plan, step: &Value, path: &str) -> Result<()> {
             let p = format!("{row_path}/{i}");
             let expr = bind_expr(&plan.scope, cell, &p)?;
             // A numeric zero or NULL fits even a decimal with no integer digits.
+            // Binding has checked decimal syntax and rejected exponents; use
+            // the exact digits because a nonzero decimal can underflow in f64.
             let exact = expr.data_type() == field["dataType"].as_str().unwrap()
-                && matches!(&expr.expr, Expr::Literal(v) if v.is_null() || (expr.data_type()=="N" && v.as_f64()==Some(0.0)));
+                && match &expr.expr {
+                    Expr::Literal(Value::Null) => true,
+                    Expr::Literal(Value::Number(n)) if expr.data_type() == "N" => n
+                        .to_string()
+                        .bytes()
+                        .all(|digit| matches!(digit, b'-' | b'.' | b'0')),
+                    _ => false,
+                };
             if !exact {
                 contract::compatible(&expr.shape, field, &p)?;
             }

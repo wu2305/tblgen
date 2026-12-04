@@ -37,7 +37,10 @@ pub fn check_script(path: &str, src: &str) -> Vec<Diag> {
     if let Some(line) = line_of(&code, "context.params") {
         d.push(diag(
             "script.params",
-            format!("line {}: reads context.params; put configuration in top-level constants", line),
+            format!(
+                "line {}: reads context.params; put configuration in top-level constants",
+                line
+            ),
         ));
     }
     if let Some(line) = find_date_const(&code) {
@@ -118,8 +121,15 @@ pub fn check_readiness(src: &str) -> Option<Diag> {
         .collect();
     let (body, ready_is_parameter) = process_body(&tokens)?;
     let placeholder_throw = body.windows(6).any(|window| {
-        matches!(&window[..4], [Token::Code("throw"), Token::Code("new"), Token::Code("Error"), Token::Code("(")])
-            && matches!(window[5], Token::Code(")"))
+        matches!(
+            &window[..4],
+            [
+                Token::Code("throw"),
+                Token::Code("new"),
+                Token::Code("Error"),
+                Token::Code("(")
+            ]
+        ) && matches!(window[5], Token::Code(")"))
             && match &window[4] {
                 Token::Quoted(literal) => string_value(literal).is_some_and(|message| {
                     message.starts_with("占位模型未接入：")
@@ -144,9 +154,9 @@ pub fn check_readiness(src: &str) -> Option<Diag> {
         .collect();
     if !ready_is_parameter
         && top_level_transform_unready(&tokens)
-        && body.get(..guard.len()).is_some_and(|prefix| {
-            readiness_tokens(prefix) == readiness_tokens(&guard)
-        })
+        && body
+            .get(..guard.len())
+            .is_some_and(|prefix| readiness_tokens(prefix) == readiness_tokens(&guard))
     {
         return Some(diag(
             "warn.script.placeholder",
@@ -179,10 +189,16 @@ fn top_level_transform_unready(tokens: &[Token<'_>]) -> bool {
             Token::Code("{") => depth += 1,
             Token::Code("}") => depth = depth.saturating_sub(1),
             Token::Code("const") if depth == 0 => {
-                if matches!(tokens.get(index..index + 5), Some([
-                    Token::Code("const"), Token::Code("TRANSFORM_READY"),
-                    Token::Code("="), Token::Code("false"), Token::Code(";"),
-                ])) {
+                if matches!(
+                    tokens.get(index..index + 5),
+                    Some([
+                        Token::Code("const"),
+                        Token::Code("TRANSFORM_READY"),
+                        Token::Code("="),
+                        Token::Code("false"),
+                        Token::Code(";"),
+                    ])
+                ) {
                     return true;
                 }
             }
@@ -196,7 +212,14 @@ fn top_level_transform_unready(tokens: &[Token<'_>]) -> bool {
 /// containing its name or braces as syntax.
 fn process_body<'a, 'b>(tokens: &'b [Token<'a>]) -> Option<(&'b [Token<'a>], bool)> {
     let start = tokens.windows(3).position(|window| {
-        matches!(window, [Token::Code("function"), Token::Code("onProcessData"), Token::Code("(")])
+        matches!(
+            window,
+            [
+                Token::Code("function"),
+                Token::Code("onProcessData"),
+                Token::Code("(")
+            ]
+        )
     })?;
     let mut i = start + 3;
     let mut depth = 1;
@@ -368,18 +391,23 @@ fn source_tokens<'a>(mut src: &'a str) -> impl Iterator<Item = Token<'a>> {
         let first = src.chars().next()?;
         let (len, kind): (usize, fn(&'a str) -> Token<'a>) = match first {
             '"' | '\'' | '`' => (quoted_len(src, first), Token::Quoted),
-            '/' if src.starts_with("/*") => {
-                (src[2..].find("*/").map_or(src.len(), |i| i + 4), Token::Comment)
-            }
-            '/' if src.starts_with("//") => {
-                (src.find(['\r', '\n', '\u{2028}', '\u{2029}']).unwrap_or(src.len()), Token::Comment)
-            }
-            c if c.is_whitespace() => {
-                (src.find(|c: char| !c.is_whitespace()).unwrap_or(src.len()), Token::Whitespace)
-            }
-            c if is_word(c) || c == '$' => {
-                (src.find(|c| !is_word(c) && c != '$').unwrap_or(src.len()), Token::Code)
-            }
+            '/' if src.starts_with("/*") => (
+                src[2..].find("*/").map_or(src.len(), |i| i + 4),
+                Token::Comment,
+            ),
+            '/' if src.starts_with("//") => (
+                src.find(['\r', '\n', '\u{2028}', '\u{2029}'])
+                    .unwrap_or(src.len()),
+                Token::Comment,
+            ),
+            c if c.is_whitespace() => (
+                src.find(|c: char| !c.is_whitespace()).unwrap_or(src.len()),
+                Token::Whitespace,
+            ),
+            c if is_word(c) || c == '$' => (
+                src.find(|c| !is_word(c) && c != '$').unwrap_or(src.len()),
+                Token::Code,
+            ),
             c => (c.len_utf8(), Token::Code),
         };
         let (token, rest) = src.split_at(len);
@@ -395,7 +423,9 @@ fn quoted_len(src: &str, quote: char) -> usize {
             c if c == quote => return i + 2,
             '\r' | '\n' if quote != '`' => return i + 1,
             '\\' => {
-                if matches!(chars.next(), Some((_, '\r'))) && matches!(chars.peek(), Some((_, '\n'))) {
+                if matches!(chars.next(), Some((_, '\r')))
+                    && matches!(chars.peek(), Some((_, '\n')))
+                {
                     chars.next();
                 }
             }
@@ -420,13 +450,13 @@ pub fn strip_comments(src: &str) -> String {
 /// `function <name>` declared in the code (word-bounded name).
 fn defines_function(code: &str, name: &str) -> bool {
     let needle = format!("function {}", name);
-    code.match_indices(&needle).any(|(i, _)| {
-        !code[i + needle.len()..].chars().next().is_some_and(is_word)
-    })
+    code.match_indices(&needle)
+        .any(|(i, _)| !code[i + needle.len()..].chars().next().is_some_and(is_word))
 }
 
 fn line_of(code: &str, needle: &str) -> Option<usize> {
-    code.find(needle).map(|i| code[..i].matches('\n').count() + 1)
+    code.find(needle)
+        .map(|i| code[..i].matches('\n').count() + 1)
 }
 
 fn is_word(c: char) -> bool {
@@ -445,7 +475,11 @@ fn find_date_const(code: &str) -> Option<usize> {
             continue;
         }
         let rest = &rest[ws..];
-        let ident = rest.char_indices().take_while(|(_, c)| is_word(*c)).last().map(|(i, c)| i + c.len_utf8());
+        let ident = rest
+            .char_indices()
+            .take_while(|(_, c)| is_word(*c))
+            .last()
+            .map(|(i, c)| i + c.len_utf8());
         let Some(ident) = ident else { continue };
         let rest = rest[ident..].trim_start();
         let run: Vec<(usize, char)> = rest
@@ -511,7 +545,9 @@ fn has_linkage_note(src: &str) -> bool {
         false
     };
     src.lines().any(|l| {
-        ["同步", "共用"].iter().any(|k| near(l, k, "口径") || near(l, "口径", k))
+        ["同步", "共用"]
+            .iter()
+            .any(|k| near(l, k, "口径") || near(l, "口径", k))
     })
 }
 
@@ -520,7 +556,10 @@ mod tests {
     use super::*;
 
     fn rules(path: &str, src: &str) -> Vec<String> {
-        check_script(path, src).into_iter().map(|d| d.rule).collect()
+        check_script(path, src)
+            .into_iter()
+            .map(|d| d.rule)
+            .collect()
     }
 
     #[test]
@@ -528,7 +567,10 @@ mod tests {
         let ok = "function onProcessData(c) {}\nconst PREVIEW_MAX_ROWS = 200;\nif (context.isPreview) {}";
         assert!(rules("/P/data/script/a.action.ts", ok).is_empty());
         let no_limit = "function onProcessData(c) { output.writeRow([1]); }";
-        assert_eq!(rules("/P/data/script/a.action.ts", no_limit), ["script.previewLimit"]);
+        assert_eq!(
+            rules("/P/data/script/a.action.ts", no_limit),
+            ["script.previewLimit"]
+        );
         // extension-point scripts share data/script but are not DataFlow nodes
         let ext = "function onQueryData(q) {}\nfunction onUpdateData(u) {}";
         assert!(rules("/P/data/script/a.action.ts", ext).is_empty());
@@ -536,7 +578,10 @@ mod tests {
         // placeholder scripts are exempt; comments are ignored for code rules
         assert!(rules("/P/data/script/a.action.ts", "/** 占位 context.params */").is_empty());
         assert_eq!(
-            rules("/P/data/script/a.action.ts", "/*占位*/ let p = context.params;"),
+            rules(
+                "/P/data/script/a.action.ts",
+                "/*占位*/ let p = context.params;"
+            ),
             ["script.params"]
         );
     }
@@ -579,11 +624,21 @@ mod tests {
 
     #[test]
     fn batch_and_linkage_rules() {
-        assert_eq!(rules("/P/data/batch/b.action.ts", "while (x) {}"), ["script.cancelCheck"]);
-        assert!(rules("/P/data/batch/b.action.ts", "while (x) { if (isCanceled()) break; }").is_empty());
+        assert_eq!(
+            rules("/P/data/batch/b.action.ts", "while (x) {}"),
+            ["script.cancelCheck"]
+        );
+        assert!(rules(
+            "/P/data/batch/b.action.ts",
+            "while (x) { if (isCanceled()) break; }"
+        )
+        .is_empty());
         assert!(rules("/P/data/batch/b.action.ts", "before (x)").is_empty());
         let chain = "let BELONGTOID = rootOf(x);";
-        assert_eq!(rules("/P/data/batch/b.action.ts", chain), ["script.belongtoLinkage"]);
+        assert_eq!(
+            rules("/P/data/batch/b.action.ts", chain),
+            ["script.belongtoLinkage"]
+        );
         let noted = "// 与用户同步脚本共用口径\nlet BELONGTOID = rootOf(x);";
         assert!(rules("/P/data/batch/b.action.ts", noted).is_empty());
     }

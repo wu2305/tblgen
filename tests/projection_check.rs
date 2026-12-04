@@ -16,43 +16,59 @@ fn src(key: &str, fields: &[&str]) -> Value {
 #[test]
 fn join_inputfield_explicit_and_implicit_fallback_are_execution_refs() {
     let mut nodes = json!({"a":src("a",&["城市","X"]),"b":src("b",&["城市","Y"])});
-    let join = |fields| json!({"id":"j","type":"Join","alias":"j","inputNodes":["a","b"],"fields":fields});
+    let join =
+        |fields| json!({"id":"j","type":"Join","alias":"j","inputNodes":["a","b"],"fields":fields});
     nodes["j"] = join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputNode":"a"}]));
     assert!(!has(&wire(nodes.clone()), "field.inputField.missing"));
 
-    nodes["j"] = join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputNode":"a","inputField":"不存在"}]));
+    nodes["j"] = join(
+        json!([{"name":"城市","dataType":"C","isDimension":true,"inputNode":"a","inputField":"不存在"}]),
+    );
     assert!(has(&wire(nodes.clone()), "field.inputField.missing"));
 
-    nodes["j"] = join(json!([{"name":"城市别名","dataType":"C","isDimension":true,"inputNode":"a"}]));
+    nodes["j"] =
+        join(json!([{"name":"城市别名","dataType":"C","isDimension":true,"inputNode":"a"}]));
     assert!(has(&wire(nodes.clone()), "field.inputField.missing"));
 
-    nodes["j"] = join(json!([{"name":"城市别名","dataType":"C","isDimension":true,"inputNode":"a","inputField":"城市"}]));
+    nodes["j"] = join(
+        json!([{"name":"城市别名","dataType":"C","isDimension":true,"inputNode":"a","inputField":"城市"}]),
+    );
     assert!(!has(&wire(nodes.clone()), "field.inputField.missing"));
 
     // Unqualified multi-input matches are ambiguous; bracket qualification is
     // the legal explicit form and is checked as alias + field.
-    nodes["j"] = join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputField":"城市"}]));
+    nodes["j"] =
+        join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputField":"城市"}]));
     assert!(has(&wire(nodes.clone()), "field.inputField.ambiguous"));
     nodes["j"] = join(json!([{"name":"X","dataType":"C","isDimension":true,"inputField":"X"}]));
     assert!(has(&wire(nodes.clone()), "field.inputNode.missing"));
     nodes["j"] = join(json!([{"name":"X","dataType":"C","isDimension":true}]));
     assert!(has(&wire(nodes.clone()), "field.inputNode.missing"));
-    nodes["j"] = join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputField":"[a].[城市]"}]));
+    nodes["j"] =
+        join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputField":"[a].[城市]"}]));
     assert!(!has(&wire(nodes.clone()), "field.inputField.missing"));
     assert!(!has(&wire(nodes.clone()), "field.inputField.ambiguous"));
-    nodes["j"] = join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputNode":"不存在","inputField":"[a].[城市]"}]));
+    nodes["j"] = join(
+        json!([{"name":"城市","dataType":"C","isDimension":true,"inputNode":"不存在","inputField":"[a].[城市]"}]),
+    );
     assert!(!has(&wire(nodes.clone()), "field.inputNode.missing"));
-    nodes["j"] = join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputNode":"","inputField":"城市"}]));
+    nodes["j"] = join(
+        json!([{"name":"城市","dataType":"C","isDimension":true,"inputNode":"","inputField":"城市"}]),
+    );
     assert!(has(&wire(nodes.clone()), "field.inputField.ambiguous"));
-    nodes["j"] = join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputField":"[a].[不存在]"}]));
+    nodes["j"] = join(
+        json!([{"name":"城市","dataType":"C","isDimension":true,"inputField":"[a].[不存在]"}]),
+    );
     assert!(has(&wire(nodes.clone()), "field.inputField.missing"));
-    nodes["j"] = join(json!([{"name":"城市","dataType":"C","isDimension":true,"inputField":"[missing].[城市]"}]));
+    nodes["j"] = join(
+        json!([{"name":"城市","dataType":"C","isDimension":true,"inputField":"[missing].[城市]"}]),
+    );
     assert!(has(&wire(nodes), "field.inputField.missing"));
 }
 
 #[test]
 fn join_inputnode_requires_effective_alias_not_key_when_alias_exists() {
-    let mut dim = src("dim_src",&["城市"]);
+    let mut dim = src("dim_src", &["城市"]);
     dim["alias"] = json!("dimsrc");
     let nodes = json!({
         "fact": src("fact",&["X"]),
@@ -111,12 +127,14 @@ fn coltorow_explicit_inputfield_is_execution_ref_but_nested_inputfield_is_not() 
 
 #[test]
 fn coltorow_generated_header_identity_is_legal_but_not_an_upstream_candidate() {
-    let base = |fields| json!({
-        "a": src("a",&["酒店门店ID","OTA间夜"]),
-        "p": {"id":"p","type":"ColToRow","alias":"p","inputNodes":["a"],
-          "fields":fields,
-          "colToRowInfo":{"headers":["间夜数"],"valuesArray":[[{"name":"OTA间夜"}]]}}
-    });
+    let base = |fields| {
+        json!({
+            "a": src("a",&["酒店门店ID","OTA间夜"]),
+            "p": {"id":"p","type":"ColToRow","alias":"p","inputNodes":["a"],
+              "fields":fields,
+              "colToRowInfo":{"headers":["间夜数"],"valuesArray":[[{"name":"OTA间夜"}]]}}
+        })
+    };
     let generated = json!([
         {"name":"间夜数","dataType":"N","isDimension":false,"inputField":"间夜数"}
     ]);
@@ -125,12 +143,18 @@ fn coltorow_generated_header_identity_is_legal_but_not_an_upstream_candidate() {
     let wrong_generated = json!([
         {"name":"间夜数","dataType":"N","isDimension":false,"inputField":"不存在"}
     ]);
-    assert!(has(&wire(base(wrong_generated)), "field.inputField.missing"));
+    assert!(has(
+        &wire(base(wrong_generated)),
+        "field.inputField.missing"
+    ));
 
     let ordinary_uses_header = json!([
         {"name":"酒店门店ID","dataType":"C","isDimension":true,"inputField":"间夜数"}
     ]);
-    assert!(has(&wire(base(ordinary_uses_header)), "field.inputField.missing"));
+    assert!(has(
+        &wire(base(ordinary_uses_header)),
+        "field.inputField.missing"
+    ));
 }
 
 #[test]

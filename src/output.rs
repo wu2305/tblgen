@@ -15,8 +15,11 @@ pub(super) fn write_out(path: Option<&str>, value: &Value) -> Result<(), String>
     match path {
         Some(path) => write_exclusive_all(&[(Path::new(path), text)]),
         None => {
-            print!("{}", text);
-            Ok(())
+            let mut stdout = io::stdout().lock();
+            stdout
+                .write_all(text.as_bytes())
+                .and_then(|()| stdout.flush())
+                .map_err(|error| format!("stdout: {}", error))
         }
     }
 }

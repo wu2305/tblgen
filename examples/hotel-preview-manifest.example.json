@@ -1,0 +1,432 @@
+{
+  "schema_version": 1,
+  "example_only": true,
+  "compiler_binary": {
+    "path": "./private-inputs/tblgen",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "preview_launcher": {
+    "path": "./private-inputs/succsync/run.py",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "models": {
+    "daily": {
+      "target": {
+        "datasource": "SYNTHETIC_ONLY",
+        "dbSchema": "example",
+        "dbTableName": "example_daily"
+      },
+      "fields": [
+        {
+          "name": "daily_col_01",
+          "dbfield": "EXAMPLE_DAILY_01",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_02",
+          "dbfield": "EXAMPLE_DAILY_02",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_03",
+          "dbfield": "EXAMPLE_DAILY_03",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_04",
+          "dbfield": "EXAMPLE_DAILY_04",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_05",
+          "dbfield": "EXAMPLE_DAILY_05",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_06",
+          "dbfield": "EXAMPLE_DAILY_06",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_07",
+          "dbfield": "EXAMPLE_DAILY_07",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_08",
+          "dbfield": "EXAMPLE_DAILY_08",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_09",
+          "dbfield": "EXAMPLE_DAILY_09",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_10",
+          "dbfield": "EXAMPLE_DAILY_10",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_11",
+          "dbfield": "EXAMPLE_DAILY_11",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_12",
+          "dbfield": "EXAMPLE_DAILY_12",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_13",
+          "dbfield": "EXAMPLE_DAILY_13",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_14",
+          "dbfield": "EXAMPLE_DAILY_14",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_15",
+          "dbfield": "EXAMPLE_DAILY_15",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_16",
+          "dbfield": "EXAMPLE_DAILY_16",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_17",
+          "dbfield": "EXAMPLE_DAILY_17",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_18",
+          "dbfield": "EXAMPLE_DAILY_18",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_19",
+          "dbfield": "EXAMPLE_DAILY_19",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_20",
+          "dbfield": "EXAMPLE_DAILY_20",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_21",
+          "dbfield": "EXAMPLE_DAILY_21",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_22",
+          "dbfield": "EXAMPLE_DAILY_22",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_23",
+          "dbfield": "EXAMPLE_DAILY_23",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_24",
+          "dbfield": "EXAMPLE_DAILY_24",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_25",
+          "dbfield": "EXAMPLE_DAILY_25",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_26",
+          "dbfield": "EXAMPLE_DAILY_26",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_27",
+          "dbfield": "EXAMPLE_DAILY_27",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_28",
+          "dbfield": "EXAMPLE_DAILY_28",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_29",
+          "dbfield": "EXAMPLE_DAILY_29",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_30",
+          "dbfield": "EXAMPLE_DAILY_30",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_31",
+          "dbfield": "EXAMPLE_DAILY_31",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_32",
+          "dbfield": "EXAMPLE_DAILY_32",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_33",
+          "dbfield": "EXAMPLE_DAILY_33",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_34",
+          "dbfield": "EXAMPLE_DAILY_34",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_35",
+          "dbfield": "EXAMPLE_DAILY_35",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_36",
+          "dbfield": "EXAMPLE_DAILY_36",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_37",
+          "dbfield": "EXAMPLE_DAILY_37",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_38",
+          "dbfield": "EXAMPLE_DAILY_38",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_39",
+          "dbfield": "EXAMPLE_DAILY_39",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_40",
+          "dbfield": "EXAMPLE_DAILY_40",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_41",
+          "dbfield": "EXAMPLE_DAILY_41",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "daily_col_42",
+          "dbfield": "EXAMPLE_DAILY_42",
+          "dataType": "I",
+          "isDimension": true
+        }
+      ]
+    },
+    "channel": {
+      "target": {
+        "datasource": "SYNTHETIC_ONLY",
+        "dbSchema": "example",
+        "dbTableName": "example_channel"
+      },
+      "fields": [
+        {
+          "name": "channel_col_01",
+          "dbfield": "EXAMPLE_CHANNEL_01",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "channel_col_02",
+          "dbfield": "EXAMPLE_CHANNEL_02",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "channel_col_03",
+          "dbfield": "EXAMPLE_CHANNEL_03",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "channel_col_04",
+          "dbfield": "EXAMPLE_CHANNEL_04",
+          "dataType": "I",
+          "isDimension": true
+        },
+        {
+          "name": "channel_col_05",
+          "dbfield": "EXAMPLE_CHANNEL_05",
+          "dataType": "I",
+          "isDimension": true
+        }
+      ]
+    }
+  },
+  "mapping_diff": [
+    {
+      "model": "daily",
+      "name": "daily_col_01",
+      "original_dbfield": "EXAMPLE_DAILY_01",
+      "dev_aligned_dbfield": "EXAMPLE_DEV_DAILY_01",
+      "evidence": null
+    },
+    {
+      "model": "daily",
+      "name": "daily_col_02",
+      "original_dbfield": "EXAMPLE_DAILY_02",
+      "dev_aligned_dbfield": "EXAMPLE_DEV_DAILY_02",
+      "evidence": null
+    },
+    {
+      "model": "daily",
+      "name": "daily_col_03",
+      "original_dbfield": "EXAMPLE_DAILY_03",
+      "dev_aligned_dbfield": "EXAMPLE_DEV_DAILY_03",
+      "evidence": null
+    },
+    {
+      "model": "channel",
+      "name": "channel_col_01",
+      "original_dbfield": "EXAMPLE_CHANNEL_01",
+      "dev_aligned_dbfield": "EXAMPLE_DEV_CHANNEL_01",
+      "evidence": null
+    },
+    {
+      "model": "channel",
+      "name": "channel_col_02",
+      "original_dbfield": "EXAMPLE_CHANNEL_02",
+      "dev_aligned_dbfield": "EXAMPLE_DEV_CHANNEL_02",
+      "evidence": null
+    },
+    {
+      "model": "channel",
+      "name": "channel_col_03",
+      "original_dbfield": "EXAMPLE_CHANNEL_03",
+      "dev_aligned_dbfield": "EXAMPLE_DEV_CHANNEL_03",
+      "evidence": null
+    }
+  ],
+  "cases": [
+    {
+      "variant": "original",
+      "model": "daily",
+      "compiled": {
+        "path": "./private-inputs/original-daily.tbl",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "author": {
+        "path": "./private-inputs/original-daily.author.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "sources": [
+        {
+          "path": "./private-inputs/synthetic-source.tbl",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "variant": "original",
+      "model": "channel",
+      "compiled": {
+        "path": "./private-inputs/original-channel.tbl",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "author": {
+        "path": "./private-inputs/original-channel.author.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "sources": [
+        {
+          "path": "./private-inputs/synthetic-source.tbl",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "variant": "dev-aligned",
+      "model": "daily",
+      "compiled": {
+        "path": "./private-inputs/dev-aligned-daily.tbl",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+      },
+      "author": {
+        "path": "./private-inputs/dev-aligned-daily.author.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "sources": [
+        {
+          "path": "./private-inputs/synthetic-source.tbl",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "variant": "dev-aligned",
+      "model": "channel",
+      "compiled": {
+        "path": "./private-inputs/dev-aligned-channel.tbl",
+        "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      "author": {
+        "path": "./private-inputs/dev-aligned-channel.author.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "sources": [
+        {
+          "path": "./private-inputs/synthetic-source.tbl",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    }
+  ]
+}

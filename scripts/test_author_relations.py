@@ -3,12 +3,13 @@ from collections import Counter
 import json
 from pathlib import Path
 import shutil
-import sqlite3
 import tempfile
-from test_author_rows import ROOT, cli, query
+from author_test_support import report_compiler
+from test_author_rows import ROOT, cli, rows as wire_rows
 
 
 def run():
+    report_compiler()
     with tempfile.TemporaryDirectory() as tmp:
         author = Path(tmp) / "config"
         model = Path(tmp) / "models"
@@ -24,15 +25,16 @@ def run():
                 "-o", model / (role + ".tbl"))
         shutil.copy(ROOT / "examples/trading.relations.json", author)
         doc = json.loads((ROOT / "examples/trading.author.json").read_text())
-        conn = sqlite3.connect(":memory:")
-        conn.executescript("""
-            CREATE TABLE trades(id INTEGER, buyer_id INTEGER, seller_id INTEGER, revision INTEGER);
-            CREATE TABLE accounts(id INTEGER, revision INTEGER, name TEXT, region_id INTEGER);
-            CREATE TABLE regions(id INTEGER, name TEXT);
-            INSERT INTO trades VALUES (1,7,8,1),(2,7,7,2),(3,NULL,7,1),(4,9,7,1);
-            INSERT INTO accounts VALUES (7,1,'Alpha',5),(7,2,'Beta',6),(8,1,'Gamma',NULL);
-            INSERT INTO regions VALUES (5,'West'),(5,'West'),(6,'East');
-        """)
+        fixtures = {
+            "trades": (["id", "buyer_id", "seller_id", "revision"],
+                       [(1, 7, 8, 1), (2, 7, 7, 2), (3, None, 7, 1), (4, 9, 7, 1)]),
+            "accounts": (["id", "revision", "name", "region_id"],
+                         [(7, 1, "Alpha", 5), (7, 2, "Beta", 6), (8, 1, "Gamma", None)]),
+            "regions": (["id", "name"], [(5, "West"), (5, "West"), (6, "East")]),
+        }
+        inputs = {role: ([{"name": name} for name in names],
+                         [dict(zip(names, row)) for row in values])
+                  for role, (names, values) in fixtures.items()}
 
         def rows(spec, filename):
             file = author / filename
@@ -41,7 +43,7 @@ def run():
             cli("author", "gen", file, "-o", out)
             cli("check", out)
             wire = json.loads(out.read_text())
-            return Counter(conn.execute(query(wire["dataFlow"]["nodes"])))
+            return wire_rows(wire, inputs)
 
         baseline = Counter([(1, "Alpha", "Gamma", "West")] * 2 + [
             (2, "Beta", "Beta", "East"), (3, None, "Alpha", None), (4, None, "Alpha", None)])
@@ -67,8 +69,9 @@ def run():
         cli("new", "ods", "--table", "literal_trades", "--source-table", "literal_trades",
             "--source-datasource", "db", "--extract", "false", "--fields", fields,
             "-o", model / "literal_trades.tbl")
-        conn.execute('CREATE TABLE literal_trades AS SELECT *, 101 AS "[q].[m]", '
-                     '202 AS "[s0].[id]", 303 AS "[s1].[id]" FROM trades WHERE id=2')
+        names = [*fixtures["trades"][0], *special]
+        inputs["literal_trades"] = ([{"name": name} for name in names],
+                                    [dict(zip(names, (2, 7, 7, 2, 101, 202, 303)))])
         literal_doc["output"] = literal_doc["output"][:1] + [
             {"name": name, "source": {"role": "trades", "name": name}, "dbfield": f"v{i}",
              "dataType": "I", "isDimension": True} for i, name in enumerate(special)]

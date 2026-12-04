@@ -54,14 +54,22 @@ fn bracket_token(s: &str, pos: usize) -> Option<(String, usize)> {
 /// the platform's `]]` escape inside bracketed identifiers.
 fn parse_qualified(input: &str) -> Option<(String, String)> {
     let (alias, mut pos) = bracket_token(input, 0)?;
-    while input.as_bytes().get(pos).is_some_and(u8::is_ascii_whitespace) {
+    while input
+        .as_bytes()
+        .get(pos)
+        .is_some_and(u8::is_ascii_whitespace)
+    {
         pos += 1;
     }
     if input.as_bytes().get(pos) != Some(&b'.') {
         return None;
     }
     pos += 1;
-    while input.as_bytes().get(pos).is_some_and(u8::is_ascii_whitespace) {
+    while input
+        .as_bytes()
+        .get(pos)
+        .is_some_and(u8::is_ascii_whitespace)
+    {
         pos += 1;
     }
     let (field, end) = bracket_token(input, pos)?;
@@ -72,13 +80,16 @@ fn parse_qualified(input: &str) -> Option<(String, String)> {
     }
 }
 
-
 fn qualified_has_dot_whitespace(input: &str) -> bool {
     let Some((_, mut pos)) = bracket_token(input, 0) else {
         return false;
     };
     let before_dot = pos;
-    while input.as_bytes().get(pos).is_some_and(u8::is_ascii_whitespace) {
+    while input
+        .as_bytes()
+        .get(pos)
+        .is_some_and(u8::is_ascii_whitespace)
+    {
         pos += 1;
     }
     if pos != before_dot {
@@ -89,7 +100,11 @@ fn qualified_has_dot_whitespace(input: &str) -> bool {
     }
     pos += 1;
     let after_dot = pos;
-    while input.as_bytes().get(pos).is_some_and(u8::is_ascii_whitespace) {
+    while input
+        .as_bytes()
+        .get(pos)
+        .is_some_and(u8::is_ascii_whitespace)
+    {
         pos += 1;
     }
     pos != after_dot

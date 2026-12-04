@@ -46,8 +46,8 @@ struct Project(PathBuf);
 
 impl Project {
     fn new(tag: &str) -> Self {
-        let root = std::env::temp_dir()
-            .join(format!("tblgen-readiness-{}-{}", std::process::id(), tag));
+        let root =
+            std::env::temp_dir().join(format!("tblgen-readiness-{}-{}", std::process::id(), tag));
         fs::create_dir(&root).unwrap();
         fs::create_dir_all(root.join("P/data/script")).unwrap();
         fs::create_dir_all(root.join("P/data/tables")).unwrap();
@@ -87,7 +87,10 @@ impl Project {
             .output()
             .unwrap();
         let value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
-            panic!("invalid report: {e}; stderr={}", String::from_utf8_lossy(&out.stderr))
+            panic!(
+                "invalid report: {e}; stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            )
         });
         (out.status.code().unwrap(), value)
     }
@@ -120,7 +123,10 @@ fn detects_explicit_markers_and_known_legacy_scaffolds() {
     let fields = tblgen::new::parse_fields("value=VALUE:C:20", false).unwrap();
     for transform in [false, true] {
         let source = tblgen::new::script_source(transform, "demo", "ods_demo", "", &fields);
-        assert!(check_readiness(&source).is_some(), "generated template must declare its state");
+        assert!(
+            check_readiness(&source).is_some(),
+            "generated template must declare its state"
+        );
     }
 }
 
@@ -134,13 +140,22 @@ fn unfinished_transform_guard_survives_removing_only_the_comment_marker() {
     assert_eq!(diagnostic.rule, "warn.script.placeholder");
     assert!(diagnostic.message.contains("TRANSFORM_READY = false"));
 
-    let enabled = unmarked.replace("const TRANSFORM_READY = false;", "const TRANSFORM_READY = true;");
-    assert!(check_readiness(&enabled).is_none(), "enabled guard is not proof of an unfinished script");
+    let enabled = unmarked.replace(
+        "const TRANSFORM_READY = false;",
+        "const TRANSFORM_READY = true;",
+    );
+    assert!(
+        check_readiness(&enabled).is_none(),
+        "enabled guard is not proof of an unfinished script"
+    );
     let shadowed = unmarked.replace(
         "function onProcessData(context:",
         "function onProcessData(TRANSFORM_READY: boolean, context:",
     );
-    assert!(check_readiness(&shadowed).is_none(), "a parameter is not the disabled global constant");
+    assert!(
+        check_readiness(&shadowed).is_none(),
+        "a parameter is not the disabled global constant"
+    );
 
     let guard = r#"  if (!TRANSFORM_READY) {
     if (context.isPreview) {
@@ -151,7 +166,10 @@ fn unfinished_transform_guard_survives_removing_only_the_comment_marker() {
 "#;
     let without_guard = unmarked.replacen(guard, "", 1);
     assert_ne!(unmarked, without_guard);
-    assert!(check_readiness(&without_guard).is_none(), "a leftover constant alone is insufficient");
+    assert!(
+        check_readiness(&without_guard).is_none(),
+        "a leftover constant alone is insufficient"
+    );
 
     for decoy in [
         "// const TRANSFORM_READY = false;",
@@ -159,21 +177,30 @@ fn unfinished_transform_guard_survives_removing_only_the_comment_marker() {
         "const example = 'const TRANSFORM_READY = false;';",
     ] {
         let source = unmarked.replace("const TRANSFORM_READY = false;", decoy);
-        assert!(check_readiness(&source).is_none(), "quoted/commented constant must not count");
+        assert!(
+            check_readiness(&source).is_none(),
+            "quoted/commented constant must not count"
+        );
     }
     for decoy in [
         format!("/* {guard} */"),
         format!("const example = {};", serde_json::to_string(guard).unwrap()),
     ] {
         let source = unmarked.replacen(guard, &decoy, 1);
-        assert!(check_readiness(&source).is_none(), "quoted/commented guard must not count");
+        assert!(
+            check_readiness(&source).is_none(),
+            "quoted/commented guard must not count"
+        );
     }
 
     let other_error = unmarked.replace(
         "转换模板未实现：ods_demo 请补齐映射与写出逻辑",
         "input is unavailable",
     );
-    assert!(check_readiness(&other_error).is_none(), "an ordinary guard/throw is not a template");
+    assert!(
+        check_readiness(&other_error).is_none(),
+        "an ordinary guard/throw is not a template"
+    );
 }
 
 #[test]
@@ -201,12 +228,19 @@ fn does_not_treat_generic_todos_throws_or_quoted_examples_as_placeholders() {
           function onProcessData(context) { return processRows(context); }"#,
     ];
     for source in sources {
-        assert!(check_readiness(source).is_none(), "false readiness warning for {source}");
+        assert!(
+            check_readiness(source).is_none(),
+            "false readiness warning for {source}"
+        );
     }
     // A completed mapping can retain old TODO/example comments; writing
     // either directly or through a helper changes the legacy body.
-    for write in ["output.writeRow([row[0]]);", "writeMappedRow(output, row, idx);"] {
-        let implemented = LEGACY_TRANSFORM.replace("    written++;", &format!("    {write}\n    written++;"));
+    for write in [
+        "output.writeRow([row[0]]);",
+        "writeMappedRow(output, row, idx);",
+    ] {
+        let implemented =
+            LEGACY_TRANSFORM.replace("    written++;", &format!("    {write}\n    written++;"));
         assert!(check_readiness(&implemented).is_none());
     }
 }
@@ -222,7 +256,11 @@ fn script_reports_split_readiness_warnings_from_actual_errors() {
     assert_eq!(report.warnings[0].rule, "warn.script.placeholder");
     assert_eq!(project.check(&project.script(), "1").0, 0);
 
-    fs::write(project.script(), format!("{LEGACY_PLACEHOLDER}\nlet p = context.params;")).unwrap();
+    fs::write(
+        project.script(),
+        format!("{LEGACY_PLACEHOLDER}\nlet p = context.params;"),
+    )
+    .unwrap();
     let report = check_file(&project.script()).unwrap();
     assert_eq!(report.errors.len(), 1);
     assert_eq!(report.errors[0].rule, "script.params");
@@ -239,14 +277,21 @@ fn single_model_and_directory_checks_preserve_dependency_readiness() {
 
     let report = check_file(&project.model()).unwrap();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
-    assert_eq!(report.warnings.len(), 1, "duplicate Script nodes must not repeat the warning");
+    assert_eq!(
+        report.warnings.len(),
+        1,
+        "duplicate Script nodes must not repeat the warning"
+    );
     assert_eq!(report.warnings[0].rule, "warn.ref.script.placeholder");
     assert!(report.warnings[0].path.ends_with("/scriptName"));
     assert_eq!(report.warnings[0].source, "/P/data/script/demo.action(.ts)");
 
     let single = project.check(&project.model(), "1");
     assert_eq!(single.0, 0);
-    assert_eq!(single.1["files"][0]["warnings"][0]["rule"], "warn.ref.script.placeholder");
+    assert_eq!(
+        single.1["files"][0]["warnings"][0]["rule"],
+        "warn.ref.script.placeholder"
+    );
 
     let serial = project.check(&project.0, "1");
     let parallel = project.check(&project.0, "4");
@@ -269,6 +314,10 @@ fn single_model_and_directory_checks_preserve_dependency_readiness() {
     // .action source is available, and prefer .action.ts when both exist.
     fs::rename(project.script(), project.script().with_extension("")).unwrap();
     assert_eq!(check_file(&project.model()).unwrap().warnings.len(), 1);
-    fs::write(project.script(), "function onProcessData(context) { return processRows(context); }").unwrap();
+    fs::write(
+        project.script(),
+        "function onProcessData(context) { return processRows(context); }",
+    )
+    .unwrap();
     assert!(check_file(&project.model()).unwrap().warnings.is_empty());
 }

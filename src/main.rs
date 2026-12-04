@@ -9,6 +9,7 @@
 //! Exit codes: 0 ok, 1 invalid data, 2 usage / I/O error.
 //! JSON results on stdout; human diagnostics on stderr.
 
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io;
@@ -53,6 +54,8 @@ USAGE:
 
 check: a directory expands to every .tbl and .action.ts below it. Inside a
 project (a directory with data/), model references and scripts are resolved.
+Directory links are followed once per explicit argument; ancestor cycles
+are reported as I/O errors. Explicit repeated file arguments are retained.
 --exclude skips everything under a path (e.g. platform scripts you do not own).
 --jobs N checks files with N worker threads (default: up to 4, i.e.
 available parallelism capped at 4; 1 disables); an explicit N above 4 is
@@ -265,39 +268,83 @@ fn entry_is_dir(path: &Path, file_type: fs::FileType) -> io::Result<bool> {
 
 /// Expand directories in sorted depth-first order, retaining discovery errors.
 /// Hidden directories and node_modules are skipped when found during traversal.
+/// Follow directory links once per explicit argument; report ancestor cycles.
 fn expand_dirs(args: &[String], exclude: &[PathBuf]) -> Vec<CheckTarget> {
     fn walk(dir: &Path, exclude: &[PathBuf], out: &mut Vec<CheckTarget>) {
-        let entries = match fs::read_dir(dir) {
-            Ok(entries) => entries,
-            Err(error) => {
-                out.push(CheckTarget::DiscoveryError {
-                    path: dir.to_path_buf(),
-                    error,
-                });
-                return;
-            }
-        };
-        for (path, file_type) in directory_entries(dir, entries, out) {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            match file_type.and_then(|ty| entry_is_dir(&path, ty)) {
-                Ok(true) => {
-                    if !name.starts_with('.')
-                        && name != "node_modules"
-                        && !is_excluded(&path, exclude)
+        enum Pending {
+            Directory(PathBuf),
+            Entry(PathBuf, io::Result<fs::FileType>),
+            Leave(PathBuf),
+        }
+
+        let mut visited = HashSet::new();
+        let mut ancestors = HashSet::new();
+        let mut pending = vec![Pending::Directory(dir.to_path_buf())];
+        while let Some(next) = pending.pop() {
+            match next {
+                Pending::Leave(identity) => {
+                    ancestors.remove(&identity);
+                }
+                Pending::Directory(path) => {
+                    let identity = match fs::canonicalize(&path) {
+                        Ok(identity) => identity,
+                        Err(error) => {
+                            out.push(CheckTarget::DiscoveryError { path, error });
+                            continue;
+                        }
+                    };
+                    if ancestors.contains(&identity) {
+                        out.push(CheckTarget::DiscoveryError {
+                            path,
+                            error: io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "directory symlink cycle detected",
+                            ),
+                        });
+                        continue;
+                    }
+                    if !visited.insert(identity.clone()) {
+                        continue;
+                    }
+                    let entries = match fs::read_dir(&path) {
+                        Ok(entries) => entries,
+                        Err(error) => {
+                            out.push(CheckTarget::DiscoveryError { path, error });
+                            continue;
+                        }
+                    };
+                    ancestors.insert(identity.clone());
+                    pending.push(Pending::Leave(identity));
+                    // Reverse only the work stack; observable order remains sorted DFS.
+                    for (entry, file_type) in
+                        directory_entries(&path, entries, out).into_iter().rev()
                     {
-                        walk(&path, exclude, out);
+                        pending.push(Pending::Entry(entry, file_type));
                     }
                 }
-                Ok(false) => {
-                    if (name.ends_with(".tbl") || name.ends_with(".action.ts"))
-                        && !is_excluded(&path, exclude)
-                    {
-                        out.push(CheckTarget::File(path.display().to_string()));
-                    }
-                }
-                Err(error) => {
-                    if !is_excluded(&path, exclude) {
-                        out.push(CheckTarget::DiscoveryError { path, error });
+                Pending::Entry(path, file_type) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    match file_type.and_then(|ty| entry_is_dir(&path, ty)) {
+                        Ok(true) => {
+                            if !name.starts_with('.')
+                                && name != "node_modules"
+                                && !is_excluded(&path, exclude)
+                            {
+                                pending.push(Pending::Directory(path));
+                            }
+                        }
+                        Ok(false) => {
+                            if (name.ends_with(".tbl") || name.ends_with(".action.ts"))
+                                && !is_excluded(&path, exclude)
+                            {
+                                out.push(CheckTarget::File(path.display().to_string()));
+                            }
+                        }
+                        Err(error) => {
+                            if !is_excluded(&path, exclude) {
+                                out.push(CheckTarget::DiscoveryError { path, error });
+                            }
+                        }
                     }
                 }
             }
@@ -543,7 +590,10 @@ fn cmd_check(args: &[String]) -> ExitCode {
             "warnings": r.warnings.iter().map(|d| d.to_json()).collect::<Vec<_>>(),
         })).collect::<Vec<_>>()
     });
-    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    if let Err(message) = write_out(None, &out) {
+        eprintln!("tblgen: {}", message);
+        return ExitCode::from(2);
+    }
     if had_io_error {
         return ExitCode::from(2);
     }
@@ -563,13 +613,10 @@ fn cmd_schema(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
     let doc = schema_document();
-    match serde_json::to_string_pretty(&doc) {
-        Ok(s) => {
-            println!("{}", s);
-            ExitCode::SUCCESS
-        }
+    match write_out(None, &doc) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("tblgen: schema serialize: {}", e);
+            eprintln!("tblgen: {}", e);
             ExitCode::from(2)
         }
     }
@@ -597,15 +644,36 @@ fn run_new(args: &[String]) -> Result<ExitCode, String> {
         eprintln!("{}", USAGE);
         return Ok(ExitCode::SUCCESS);
     }
-    let kind = args.first().map(String::as_str).ok_or("expected script, dsl or ods")?;
+    let kind = args
+        .first()
+        .map(String::as_str)
+        .ok_or("expected script, dsl or ods")?;
     if !["script", "dsl", "ods"].contains(&kind) {
-        return Err(format!("unknown model kind {:?}; expected script, dsl or ods", kind));
+        return Err(format!(
+            "unknown model kind {:?}; expected script, dsl or ods",
+            kind
+        ));
     }
     const VALUED: [&str; 19] = [
-        "--table", "--schema", "--datasource", "--fields", "--extract", "-o", "--version",
-        "--script-name", "--script-out", "--template", "--cn", "--note", "--spec-out",
-        "--input", "--join-on", "--join-type",
-        "--source-table", "--source-datasource", "--source-schema",
+        "--table",
+        "--schema",
+        "--datasource",
+        "--fields",
+        "--extract",
+        "-o",
+        "--version",
+        "--script-name",
+        "--script-out",
+        "--template",
+        "--cn",
+        "--note",
+        "--spec-out",
+        "--input",
+        "--join-on",
+        "--join-type",
+        "--source-table",
+        "--source-datasource",
+        "--source-schema",
     ];
     let mut opts: HashMap<&str, Vec<String>> = HashMap::new();
     let mut no_script = false;
@@ -628,10 +696,20 @@ fn run_new(args: &[String]) -> Result<ExitCode, String> {
         i += 1;
     }
     // reject options that the other model kind would silently ignore
-    let script_only = ["--script-name", "--script-out", "--template", "--cn", "--note"];
+    let script_only = [
+        "--script-name",
+        "--script-out",
+        "--template",
+        "--cn",
+        "--note",
+    ];
     let dsl_only = ["--input", "--join-on", "--join-type"];
     let ods_only = ["--source-table", "--source-datasource", "--source-schema"];
-    for (owner, options) in [("script", script_only.as_slice()), ("dsl", dsl_only.as_slice()), ("ods", ods_only.as_slice())] {
+    for (owner, options) in [
+        ("script", script_only.as_slice()),
+        ("dsl", dsl_only.as_slice()),
+        ("ods", ods_only.as_slice()),
+    ] {
         if owner != kind {
             if let Some(k) = options.iter().find(|k| opts.contains_key(*k)) {
                 return Err(format!("{} does not apply to new {}", k, kind));
@@ -648,7 +726,12 @@ fn run_new(args: &[String]) -> Result<ExitCode, String> {
     let extract = match need("--extract")?.as_str() {
         "true" => true,
         "false" => false,
-        v => return Err(format!("--extract must be true (ETL, writes dbTableName) or false (query logic), got {:?}", v)),
+        v => {
+            return Err(format!(
+                "--extract must be true (ETL, writes dbTableName) or false (query logic), got {:?}",
+                v
+            ))
+        }
     };
     let common = Common {
         table: need("--table")?,
@@ -680,17 +763,26 @@ fn run_new(args: &[String]) -> Result<ExitCode, String> {
                 )[1]
                 .clone(),
                 (None, None) => {
-                    return Err("the output is not inside a project (no data/ directory above it); \
-                                pass --script-out or --no-script".into())
+                    return Err(
+                        "the output is not inside a project (no data/ directory above it); \
+                                pass --script-out or --no-script"
+                            .into(),
+                    )
                 }
             };
             let template = one("--template").unwrap_or_else(|| "placeholder".into());
             if template != "placeholder" && template != "transform" {
-                return Err(format!("--template must be placeholder or transform, got {:?}", template));
+                return Err(format!(
+                    "--template must be placeholder or transform, got {:?}",
+                    template
+                ));
             }
             let cn = one("--cn").unwrap_or_else(|| common.table.clone());
             let note = one("--note").unwrap_or_else(|| "占位，待数据源或口径确认".into());
-            writes.push((target, script_source(template == "transform", &cn, &common.table, &note, &fields)));
+            writes.push((
+                target,
+                script_source(template == "transform", &cn, &common.table, &note, &fields),
+            ));
         }
         script_spec(&common, &fields, &script_name)
     } else if kind == "dsl" {
@@ -706,7 +798,10 @@ fn run_new(args: &[String]) -> Result<ExitCode, String> {
                     project::to_disk(&at.projects_root, &p)
                 }
                 None if r.starts_with('$') => {
-                    return Err(format!("--input {:?} needs the output inside a project layout", r))
+                    return Err(format!(
+                        "--input {:?} needs the output inside a project layout",
+                        r
+                    ))
                 }
                 None => out.parent().unwrap_or(Path::new(".")).join(r),
             };
@@ -716,14 +811,21 @@ fn run_new(args: &[String]) -> Result<ExitCode, String> {
             }
             inputs.push(input);
         }
-        let fields = one("--fields").map(|f| parse_dsl_fields(&f, &inputs)).transpose()?;
+        let fields = one("--fields")
+            .map(|f| parse_dsl_fields(&f, &inputs))
+            .transpose()?;
         let join_type = one("--join-type").unwrap_or_else(|| "LeftJoin".into());
         let joins = opts.get("--join-on").cloned().unwrap_or_default();
         dsl_spec_with_joins(&common, &inputs, fields.as_deref(), &joins, &join_type)?
     } else {
         let fields = parse_fields(&need("--fields")?, false)?;
-        ods_spec(&common, &fields, &need("--source-datasource")?,
-            one("--source-schema").as_deref(), &need("--source-table")?)?
+        ods_spec(
+            &common,
+            &fields,
+            &need("--source-datasource")?,
+            one("--source-schema").as_deref(),
+            &need("--source-table")?,
+        )?
     };
 
     let (tbl, diags) = generate_with_diagnostics(&spec);

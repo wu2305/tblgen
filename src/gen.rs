@@ -652,7 +652,9 @@ fn validate_generated_inner<'a>(
 /// Array scopes are separate because designers may omit origins in `fields`
 /// while saving them in the dimensions/measures mirrors.
 fn validate_wire_hints(v: Option<&Value>, path: &str, ty: Option<&str>, diags: &mut Vec<Diag>) {
-    let Some(v) = v else { return; };
+    let Some(v) = v else {
+        return;
+    };
     let Some(obj) = v.as_object() else {
         diags.push(Diag::spec(path, "structure.wire", "wire must be an object"));
         return;
@@ -666,31 +668,53 @@ fn validate_wire_hints(v: Option<&Value>, path: &str, ty: Option<&str>, diags: &
         let p = format!("{}/{}", path, ptr_escape(key));
         let mode = value.as_str();
         let ok = match key.as_str() {
-            "dimensions" | "measures" => mode == Some("present") || (ty.is_some() && mode == Some("omit")),
+            "dimensions" | "measures" => {
+                mode == Some("present") || (ty.is_some() && mode == Some("omit"))
+            }
             "fields" => matches!(ty, Some("Select" | "Output")) && mode == Some("omit"),
             "steps" | "stepCount" | "inputNodes" => ty.is_some() && mode == Some("present"),
             "stepOrigins" => ty == Some("Select") && mode == Some("omit"),
             "fieldOmissions" => {
                 if let Some(arrays) = value.as_object() {
                     arrays.iter().all(|(array, fields)| {
-                        scopes.contains(&array.as_str()) && fields.as_object().is_some_and(|fs| {
-                            fs.iter().all(|(name, omitted)| {
-                                !name.is_empty() && omitted.as_object().is_some_and(|keys| {
-                                    !keys.is_empty() && keys.iter().all(|(k, guard)| {
-                                        (matches!(k.as_str(), "originalNode" | "originalField") && guard.is_string())
-                                            || (matches!(k.as_str(), "length" | "decimal") && (guard.is_i64() || guard.is_u64()))
-                                            || (ty.is_none() && k == "inputField" && guard.is_string())
-                                    })
+                        scopes.contains(&array.as_str())
+                            && fields.as_object().is_some_and(|fs| {
+                                fs.iter().all(|(name, omitted)| {
+                                    !name.is_empty()
+                                        && omitted.as_object().is_some_and(|keys| {
+                                            !keys.is_empty()
+                                                && keys.iter().all(|(k, guard)| {
+                                                    (matches!(
+                                                        k.as_str(),
+                                                        "originalNode" | "originalField"
+                                                    ) && guard.is_string())
+                                                        || (matches!(
+                                                            k.as_str(),
+                                                            "length" | "decimal"
+                                                        ) && (guard.is_i64() || guard.is_u64()))
+                                                        || (ty.is_none()
+                                                            && k == "inputField"
+                                                            && guard.is_string())
+                                                })
+                                        })
                                 })
                             })
+                    })
+                } else {
+                    false
+                }
+            }
+            "fieldInputNodes" => {
+                ty == Some("Select")
+                    && value.as_object().is_some_and(|arrays| {
+                        arrays.iter().all(|(array, fields)| {
+                            scopes.contains(&array.as_str())
+                                && fields.as_array().is_some_and(|fs| {
+                                    fs.iter().all(|f| f.as_str().is_some_and(|s| !s.is_empty()))
+                                })
                         })
                     })
-                } else { false }
             }
-            "fieldInputNodes" => ty == Some("Select") && value.as_object().is_some_and(|arrays| {
-                arrays.iter().all(|(array, fields)| scopes.contains(&array.as_str())
-                    && fields.as_array().is_some_and(|fs| fs.iter().all(|f| f.as_str().is_some_and(|s| !s.is_empty()))))
-            }),
             _ => false,
         };
         if !ok {
@@ -769,8 +793,11 @@ fn validate_node_entry(n: &Value, i: usize, diags: &mut Vec<Diag>) {
     validate_wire_hints(n.get("wire"), &format!("{}/wire", path), Some(ty), diags);
     if let Some(policy) = n.get("originPolicy") {
         if ty != "Output" || policy.as_str() != Some("creation") {
-            diags.push(Diag::spec(format!("{}/originPolicy", path), "structure.node.originPolicy",
-                "originPolicy is only valid on Output and must be \"creation\""));
+            diags.push(Diag::spec(
+                format!("{}/originPolicy", path),
+                "structure.node.originPolicy",
+                "originPolicy is only valid on Output and must be \"creation\"",
+            ));
         }
     }
     for k in ["key", "alias", "id"] {
@@ -974,7 +1001,6 @@ fn validate_data_type_domain(value: &str, path: &str, diags: &mut Vec<Diag>) {
     }
 }
 
-
 fn compact_expr(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
@@ -1083,8 +1109,7 @@ fn canonicalize_join_conditions(v: &Value) -> Value {
                             .get("leftExp")
                             .and_then(Value::as_str)
                             .is_some_and(|s| !s.trim().is_empty())
-                            && x
-                                .get("rightExp")
+                            && x.get("rightExp")
                                 .and_then(Value::as_str)
                                 .is_some_and(|s| !s.trim().is_empty());
                         if has_struct {
@@ -2112,7 +2137,12 @@ fn validate_properties(spec: &Value, diags: &mut Vec<Diag>) {
         }
     }
     let lookup = |k: &str| obj.get(k).or_else(|| raw.and_then(|r| r.get(k)));
-    run_mode_warnings(lookup("extractDataEnabled"), lookup("dbTableName"), "/properties", diags);
+    run_mode_warnings(
+        lookup("extractDataEnabled"),
+        lookup("dbTableName"),
+        "/properties",
+        diags,
+    );
 }
 
 /// Run-mode diagnostics shared by spec and wire checks. `extractDataEnabled`
@@ -2296,7 +2326,6 @@ fn validate_graph_semantics(spec: &Value, descs: &[NodeDesc], diags: &mut Vec<Di
         .map(|(i, d)| (d.key.clone(), i))
         .collect();
     let mut name_memo: HashMap<String, Option<Vec<String>>> = HashMap::new();
-    let mut name_visiting: HashSet<String> = HashSet::new();
     let param_names_s: HashSet<String> = spec
         .get("parameters")
         .and_then(Value::as_array)
@@ -2374,7 +2403,6 @@ fn validate_graph_semantics(spec: &Value, descs: &[NodeDesc], diags: &mut Vec<Di
                 descs,
                 &key_to_idx_s,
                 &mut name_memo,
-                &mut name_visiting,
                 &param_names_s,
                 diags,
             );
@@ -2517,57 +2545,67 @@ fn resolve_field_names(
     key_to_idx: &HashMap<String, usize>,
     key: &str,
     memo: &mut HashMap<String, Option<Vec<String>>>,
-    visiting: &mut HashSet<String>,
 ) -> Option<Vec<String>> {
     if let Some(m) = memo.get(key) {
         return m.clone();
     }
-    if !visiting.insert(key.to_string()) {
-        return None; // cycle guard (graph already diagnosed)
-    }
-    let res = resolve_field_names_inner(descs, key_to_idx, key, memo, visiting);
-    visiting.remove(key);
-    memo.insert(key.to_string(), res.clone());
-    res
-}
 
-fn resolve_field_names_inner(
-    descs: &[NodeDesc],
-    key_to_idx: &HashMap<String, usize>,
-    key: &str,
-    memo: &mut HashMap<String, Option<Vec<String>>>,
-    visiting: &mut HashSet<String>,
-) -> Option<Vec<String>> {
-    let &i = key_to_idx.get(key)?;
-    let d = &descs[i];
-    let sn = match d.body {
-        NodeBody::Typed(sn) => sn,
-        // The verbatim body's fields are the only provable names.
-        NodeBody::Raw(raw) => return raw.get("fields").map(field_names_of),
-    };
-    if let Some(f) = sn.get("fields") {
-        return Some(field_names_of(f));
-    }
-    match d.ty.as_deref()? {
-        "Output" => {
-            let pred = d.inputs.first()?;
-            resolve_field_names(descs, key_to_idx, pred, memo, visiting)
+    // Only Select and Output inherit a single predecessor's names. Walk that
+    // dependency chain on the heap, then evolve/cache every node on the way
+    // back. Identity nodes may never need their own checks, so the first
+    // consumer can encounter an arbitrarily long uncached chain here.
+    let mut pending = Vec::new();
+    let mut visiting = HashSet::new();
+    let mut current_key = key;
+    let mut names = loop {
+        if let Some(cached) = memo.get(current_key) {
+            break cached.clone();
         }
-        "Select" => {
-            let pred = d.inputs.first()?;
-            let mut names = resolve_field_names(descs, key_to_idx, pred, memo, visiting)?;
-            // absent steps == empty steps == identity projection
-            if let Some(steps) = sn.get("steps").and_then(Value::as_array) {
-                for st in steps {
-                    if !step_evolve_names(&mut names, st) {
-                        return None;
+        if !visiting.insert(current_key) {
+            break None; // cycle guard (graph already diagnosed)
+        }
+        let resolved = match key_to_idx.get(current_key).map(|&i| &descs[i]) {
+            Some(d) => match d.body {
+                // The verbatim body's fields are the only provable names.
+                NodeBody::Raw(raw) => raw.get("fields").map(field_names_of),
+                NodeBody::Typed(sn) => {
+                    if let Some(fields) = sn.get("fields") {
+                        Some(field_names_of(fields))
+                    } else if matches!(d.ty.as_deref(), Some("Select" | "Output")) {
+                        if let Some(pred) = d.inputs.first() {
+                            let steps = if d.ty.as_deref() == Some("Select") {
+                                sn.get("steps").and_then(Value::as_array)
+                            } else {
+                                None
+                            };
+                            pending.push((current_key, steps));
+                            current_key = pred;
+                            continue;
+                        }
+                        None
+                    } else {
+                        None
                     }
                 }
+            },
+            None => None,
+        };
+        memo.insert(current_key.to_string(), resolved.clone());
+        break resolved;
+    };
+
+    while let Some((pending_key, steps)) = pending.pop() {
+        if let (Some(current), Some(steps)) = (names.as_mut(), steps) {
+            for step in steps {
+                if !step_evolve_names(current, step) {
+                    names = None;
+                    break;
+                }
             }
-            Some(names)
         }
-        _ => None,
+        memo.insert(pending_key.to_string(), names.clone());
     }
+    names
 }
 
 /// Combined Select name checks, evolved ONCE per node: the per-step
@@ -2582,7 +2620,6 @@ fn check_select_names(
     descs: &[NodeDesc],
     key_to_idx: &HashMap<String, usize>,
     memo: &mut HashMap<String, Option<Vec<String>>>,
-    visiting: &mut HashSet<String>,
     param_names: &HashSet<String>,
     diags: &mut Vec<Diag>,
 ) {
@@ -2608,7 +2645,7 @@ fn check_select_names(
     if explicit.is_none() && !has_checkable_steps {
         return;
     }
-    let Some(mut current) = resolve_field_names(descs, key_to_idx, pred_key, memo, visiting) else {
+    let Some(mut current) = resolve_field_names(descs, key_to_idx, pred_key, memo) else {
         return; // cannot prove the input field set
     };
     // names evolve first: collision detection + authoritative name set
@@ -2658,8 +2695,8 @@ fn check_select_names(
                         continue;
                     }
                     let upper = name.to_uppercase();
-                    let known = current.iter().any(|c| field_eq(c, &name))
-                        || param_names.contains(&upper);
+                    let known =
+                        current.iter().any(|c| field_eq(c, &name)) || param_names.contains(&upper);
                     if !known {
                         diags.push(Diag::spec(
                             format!("/nodes/{}/steps/{}/{}", d.idx, si, epath),
@@ -3017,10 +3054,16 @@ fn emit_generated_wire<'a>(
 
     // emit nodes
     let mut nodes_map = Map::new();
-    let aliases: HashMap<String, String> = descs.iter()
-        .map(|d| (d.wire_key.clone(), node_alias(d))).collect();
+    let aliases: HashMap<String, String> = descs
+        .iter()
+        .map(|d| (d.wire_key.clone(), node_alias(d)))
+        .collect();
     for d in &mut descs {
-        let input_alias = d.inputs_wire.first().and_then(|id| aliases.get(id)).map(String::as_str);
+        let input_alias = d
+            .inputs_wire
+            .first()
+            .and_then(|id| aliases.get(id))
+            .map(String::as_str);
         let body = match d.body {
             NodeBody::Raw(raw) => raw.clone(), // verbatim, never mutated
             NodeBody::Typed(sn) => match emit_typed_node(sn, d, input_alias) {
@@ -3501,14 +3544,30 @@ fn compute_output_fields(
 /// a typed AddField/ColToRow operation. The existing root-source policy is
 /// unchanged unless an Output explicitly selects this representation.
 fn output_origin_policy(sn: &Value, mut fields: Vec<Value>, pred: &NodeDesc) -> Vec<Value> {
-    if sn.get("originPolicy").and_then(Value::as_str) != Some("creation") { return fields; }
-    let Some(predecessor_fields) = pred.out_fields.as_ref() else { return fields; };
+    if sn.get("originPolicy").and_then(Value::as_str) != Some("creation") {
+        return fields;
+    }
+    let Some(predecessor_fields) = pred.out_fields.as_ref() else {
+        return fields;
+    };
     for field in &mut fields {
-        if has_exp(field) { continue; }
-        let Some(input) = field.get("inputField").and_then(Value::as_str) else { continue; };
-        let matches: Vec<_> = predecessor_fields.iter().filter(|f|
-            f.get("name").and_then(Value::as_str).is_some_and(|name| field_eq(name, input))).collect();
-        if matches.len() != 1 { continue; }
+        if has_exp(field) {
+            continue;
+        }
+        let Some(input) = field.get("inputField").and_then(Value::as_str) else {
+            continue;
+        };
+        let matches: Vec<_> = predecessor_fields
+            .iter()
+            .filter(|f| {
+                f.get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| field_eq(name, input))
+            })
+            .collect();
+        if matches.len() != 1 {
+            continue;
+        }
         let name = matches[0].get("name").and_then(Value::as_str).unwrap();
         if local_field_creator(pred, name) {
             let map = field.as_object_mut().unwrap();
@@ -3520,37 +3579,75 @@ fn output_origin_policy(sn: &Value, mut fields: Vec<Value>, pred: &NodeDesc) -> 
 }
 
 fn local_field_creator(pred: &NodeDesc, name: &str) -> bool {
-    let NodeBody::Typed(sn) = pred.body else { return false; };
+    let NodeBody::Typed(sn) = pred.body else {
+        return false;
+    };
     match pred.ty.as_deref() {
         Some("ColToRow") => {
             let (Some(headers), Some(rows)) = (
-                sn.pointer("/config/colToRowInfo/headers").and_then(Value::as_array),
-                sn.pointer("/config/colToRowInfo/valuesArray").and_then(Value::as_array),
-            ) else { return false; };
+                sn.pointer("/config/colToRowInfo/headers")
+                    .and_then(Value::as_array),
+                sn.pointer("/config/colToRowInfo/valuesArray")
+                    .and_then(Value::as_array),
+            ) else {
+                return false;
+            };
             // Empty headers or mappings compile as passthrough. A header
             // only creates a field when the pivot is actually enabled;
             // normal spec/wire validation checks the cell types/references.
-            !headers.is_empty() && !rows.is_empty()
-                && rows.iter().all(|row| row.as_array().is_some_and(|r| r.len() == headers.len()))
-                && headers.iter().filter_map(Value::as_str).any(|h| field_eq(h, name))
+            !headers.is_empty()
+                && !rows.is_empty()
+                && rows
+                    .iter()
+                    .all(|row| row.as_array().is_some_and(|r| r.len() == headers.len()))
+                && headers
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|h| field_eq(h, name))
         }
         Some("Select") => {
-            let Some(steps) = sn.get("steps").and_then(Value::as_array) else { return false; };
+            let Some(steps) = sn.get("steps").and_then(Value::as_array) else {
+                return false;
+            };
             let mut created: HashSet<String> = HashSet::new();
             for step in steps {
                 let ty = step.get("type").and_then(Value::as_str).unwrap_or("");
                 // No guesses beyond a completely understood step sequence.
-                if step.get("rawStep").is_some() || !step_supported(ty) || matches!(ty, "SplitField" | "Text2Id") { return false; }
-                let selected: Vec<String> = step.get("fields").and_then(Value::as_array).into_iter().flatten()
-                    .filter_map(Value::as_str).map(str::to_uppercase).collect();
+                if step.get("rawStep").is_some()
+                    || !step_supported(ty)
+                    || matches!(ty, "SplitField" | "Text2Id")
+                {
+                    return false;
+                }
+                let selected: Vec<String> = step
+                    .get("fields")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_uppercase)
+                    .collect();
                 match ty {
                     "AddField" => {
-                        if let Some(n) = step.pointer("/addField/name").and_then(Value::as_str) { created.insert(n.to_uppercase()); }
+                        if let Some(n) = step.pointer("/addField/name").and_then(Value::as_str) {
+                            created.insert(n.to_uppercase());
+                        }
                     }
-                    "RemoveField" => { for n in selected { created.remove(&n); } }
+                    "RemoveField" => {
+                        for n in selected {
+                            created.remove(&n);
+                        }
+                    }
                     "Refactor" => {
-                        if let (Some(old), Some(new)) = (selected.first(), step.pointer("/refactor/rename").and_then(Value::as_str).filter(|s| !s.is_empty())) {
-                            if created.remove(old) { created.insert(new.to_uppercase()); }
+                        if let (Some(old), Some(new)) = (
+                            selected.first(),
+                            step.pointer("/refactor/rename")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty()),
+                        ) {
+                            if created.remove(old) {
+                                created.insert(new.to_uppercase());
+                            }
                         }
                     }
                     _ => {}
@@ -3705,7 +3802,6 @@ fn compute_distinct_fields(
         Err(e) => (None, Some(e)),
     }
 }
-
 
 /// Join outputs project columns from independent inputs; identical source
 /// dbfields collide as SQL output aliases even when the display names differ.
@@ -4918,52 +5014,93 @@ fn emit_typed_node(sn: &Value, d: &mut NodeDesc, input_alias: Option<&str>) -> R
 /// been computed. Guard values can suppress unchanged derived metadata;
 /// neither field arrays nor lineage values can be overwritten by a hint.
 fn apply_wire_hints(spec: &Value, body: &mut Map<String, Value>, input_alias: Option<&str>) {
-    let Some(hints) = spec.get("wire").and_then(Value::as_object) else { return; };
+    let Some(hints) = spec.get("wire").and_then(Value::as_object) else {
+        return;
+    };
     if let Some(arrays) = hints.get("fieldOmissions").and_then(Value::as_object) {
         for (array, omissions) in arrays {
-            let Some(fields) = body.get_mut(array).and_then(Value::as_array_mut) else { continue; };
+            let Some(fields) = body.get_mut(array).and_then(Value::as_array_mut) else {
+                continue;
+            };
             for field in fields {
-                let Some(name) = field.get("name").and_then(Value::as_str) else { continue; };
-                let Some(keys) = omissions.get(name).and_then(Value::as_object) else { continue; };
+                let Some(name) = field.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(keys) = omissions.get(name).and_then(Value::as_object) else {
+                    continue;
+                };
                 if let Some(f) = field.as_object_mut() {
                     // A changed derivation invalidates the saving-style
                     // omission, so edited metadata is never silently lost.
                     for (key, guard) in keys {
-                        if f.get(key) == Some(guard) { f.remove(key); }
+                        if f.get(key) == Some(guard) {
+                            f.remove(key);
+                        }
                     }
                 }
             }
         }
     }
-    if let (Some(alias), Some(arrays)) = (input_alias, hints.get("fieldInputNodes").and_then(Value::as_object)) {
+    if let (Some(alias), Some(arrays)) = (
+        input_alias,
+        hints.get("fieldInputNodes").and_then(Value::as_object),
+    ) {
         for (array, names) in arrays {
-            let Some(names) = names.as_array() else { continue; };
-            let Some(fields) = body.get_mut(array).and_then(Value::as_array_mut) else { continue; };
+            let Some(names) = names.as_array() else {
+                continue;
+            };
+            let Some(fields) = body.get_mut(array).and_then(Value::as_array_mut) else {
+                continue;
+            };
             for field in fields {
                 let selected = field.get("name").is_some_and(|n| names.contains(n));
-                if selected && field.get("inputField").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) && !has_exp(field) {
-                    field.as_object_mut().unwrap().insert("inputNode".into(), Value::from(alias));
+                if selected
+                    && field
+                        .get("inputField")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                    && !has_exp(field)
+                {
+                    field
+                        .as_object_mut()
+                        .unwrap()
+                        .insert("inputNode".into(), Value::from(alias));
                 }
             }
         }
     }
     for key in ["fields", "dimensions", "measures", "steps", "inputNodes"] {
         match hints.get(key).and_then(Value::as_str) {
-            Some("omit") => { body.remove(key); }
-            Some("present") => { body.entry(key).or_insert_with(|| Value::Array(Vec::new())); }
+            Some("omit") => {
+                body.remove(key);
+            }
+            Some("present") => {
+                body.entry(key).or_insert_with(|| Value::Array(Vec::new()));
+            }
             _ => {}
         }
     }
     if hints.get("stepCount").and_then(Value::as_str) == Some("present") {
-        let count = body.get("steps").and_then(Value::as_array).map_or(0, Vec::len) as u64;
-        let requested = spec.pointer("/config/stepCount").and_then(Value::as_u64).unwrap_or(0);
+        let count = body
+            .get("steps")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len) as u64;
+        let requested = spec
+            .pointer("/config/stepCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         body.insert("stepCount".into(), Value::from(count.max(requested)));
     }
     if hints.get("stepOrigins").and_then(Value::as_str) == Some("omit") {
-        if let (Some(declared), Some(emitted)) = (spec.get("steps").and_then(Value::as_array), body.get_mut("steps").and_then(Value::as_array_mut)) {
+        if let (Some(declared), Some(emitted)) = (
+            spec.get("steps").and_then(Value::as_array),
+            body.get_mut("steps").and_then(Value::as_array_mut),
+        ) {
             for (d, e) in declared.iter().zip(emitted) {
                 if d.get("type").and_then(Value::as_str) == Some("Refactor") {
-                    if let Some(step) = e.as_object_mut() { step.remove("originFieldInfo"); }
+                    if let Some(step) = e.as_object_mut() {
+                        step.remove("originFieldInfo");
+                    }
                 }
             }
         }
@@ -5070,8 +5207,10 @@ fn emit_properties(spec: &Value) -> Result<Value, Diag> {
             }
         }
     }
-    let model_type = spec.pointer("/properties/modelDataType")
-        .and_then(Value::as_str).unwrap_or("DataFlow");
+    let model_type = spec
+        .pointer("/properties/modelDataType")
+        .and_then(Value::as_str)
+        .unwrap_or("DataFlow");
     m.insert("modelDataType".into(), Value::from(model_type));
     Ok(Value::Object(m))
 }

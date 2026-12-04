@@ -162,6 +162,7 @@ fn distinct_config_shape_is_closed_and_typed() {
     assert!(has_rule(&validate_spec(&spec), "field.required"));
 
     let mut spec = distinct_spec(vec![field("订单号")]);
-    spec["nodes"][1]["config"]["distinctSorts"] = json!([{"exp":"记录时间","type":"desc","extra":true}]);
+    spec["nodes"][1]["config"]["distinctSorts"] =
+        json!([{"exp":"记录时间","type":"desc","extra":true}]);
     assert!(has_rule(&validate_spec(&spec), "structure.config.key"));
 }

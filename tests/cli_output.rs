@@ -86,6 +86,58 @@ fn single_file_output_preserves_stdout_bytes_and_existing_targets() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn stdout_write_failures_are_io_errors_for_every_json_route() {
+    let sandbox = Sandbox::new("stdout-full");
+    let generated = sandbox.run(&["gen", BUDGET_SPEC, "-o", "model.tbl"]);
+    assert!(generated.status.success(), "{:?}", generated);
+    for args in [
+        vec!["gen", BUDGET_SPEC],
+        vec!["decompile", "model.tbl"],
+        vec!["check", "model.tbl"],
+        vec!["schema"],
+        vec!["author", "schema"],
+    ] {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let failed = Command::new(env!("CARGO_BIN_EXE_tblgen"))
+            .current_dir(&sandbox.0)
+            .args(&args)
+            .stdout(full)
+            .output()
+            .unwrap();
+        assert_eq!(failed.status.code(), Some(2), "{:?}: {:?}", args, failed);
+        let stderr = String::from_utf8(failed.stderr).unwrap();
+        assert!(stderr.contains("stdout:"), "{:?}: {}", args, stderr);
+        assert!(!stderr.contains("panicked"), "{}", stderr);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn closed_stdout_is_an_io_error_without_a_panic() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+
+    // Close the reader before launch, avoiding a race with a short JSON result.
+    let (reader, writer) = UnixStream::pair().unwrap();
+    drop(reader);
+    let fd: OwnedFd = writer.into();
+    let failed = Command::new(env!("CARGO_BIN_EXE_tblgen"))
+        .arg("schema")
+        .stdout(Stdio::from(fd))
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(2), "{:?}", failed);
+    let stderr = String::from_utf8(failed.stderr).unwrap();
+    assert!(stderr.contains("stdout:"), "{}", stderr);
+    assert!(!stderr.contains("panicked"), "{}", stderr);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn single_file_write_failure_allows_retry() {
     let sandbox = Sandbox::new("single-write-failure");
     let args = ["gen", BUDGET_SPEC, "-o", "out.tbl"];

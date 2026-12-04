@@ -622,8 +622,15 @@ pub fn config_scalar_kind(ty: &str, k: &str) -> ScalarKind {
 
 /// Union type enum values (wire `unionType`).
 /// Join node condition types (`JoinRelation.JOINTYPES`, union types excluded).
-pub const JOIN_TYPES: [&str; 7] =
-    ["InnerJoin", "LeftJoin", "RightJoin", "FullJoin", "CrossJoin", "AntiJoin", "SemiJoin"];
+pub const JOIN_TYPES: [&str; 7] = [
+    "InnerJoin",
+    "LeftJoin",
+    "RightJoin",
+    "FullJoin",
+    "CrossJoin",
+    "AntiJoin",
+    "SemiJoin",
+];
 
 pub const UNION_TYPES: [&str; 4] = ["UnionAll", "Union", "Minus", "Intersect"];
 
@@ -841,7 +848,10 @@ pub const TYPED_PROPERTIES: &[(&str, PropKind)] = &[
 pub const MODIFY_DB_TABLE_ITEMS: [&str; 3] = ["field", "index", "constraint"];
 
 pub fn prop_kind(k: &str) -> Option<PropKind> {
-    TYPED_PROPERTIES.iter().find(|(n, _)| *n == k).map(|(_, kind)| *kind)
+    TYPED_PROPERTIES
+        .iter()
+        .find(|(n, _)| *n == k)
+        .map(|(_, kind)| *kind)
 }
 
 /// Whether `v` has the shape the loader expects for a typed property.
@@ -859,7 +869,9 @@ pub fn prop_value_fits(kind: PropKind, v: &Value) -> bool {
                 || v.as_array()
                     .map(|a| {
                         a.iter().all(|x| {
-                            x.as_str().map(|s| MODIFY_DB_TABLE_ITEMS.contains(&s)).unwrap_or(false)
+                            x.as_str()
+                                .map(|s| MODIFY_DB_TABLE_ITEMS.contains(&s))
+                                .unwrap_or(false)
                         })
                     })
                     .unwrap_or(false)
@@ -1022,8 +1034,10 @@ fn scan_bracket_refs(exp: &str, mut visit: impl FnMut(BracketRef)) {
                 j += 1;
             }
             if j == b.len() {
-                i += 1;
-                continue;
+                // The remaining suffix has no unescaped closing bracket,
+                // so it cannot contain another complete identifier. Do not
+                // rescan it from each later '[' (quadratic on bad input).
+                break;
             }
             // 切片端点来自 ASCII 括号，保留标识符中的完整 UTF-8 字符。
             name.push_str(&exp[start..j]);

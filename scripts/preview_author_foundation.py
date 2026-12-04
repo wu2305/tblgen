@@ -5,9 +5,15 @@ Run in a zysf-bi workspace containing package.json and projects/DEV. Needs
 TBLGEN (binary path), SUCCSYNC_RUN (v0.1.5 run.py), and configured credentials.
 All local model files are placed in a temporary project subdirectory. The
 script sends only preview requests. Set N7_REPORT to save the synthetic SQL and results locally.
+Reports retain the case-name keys and add _meta (schema version 2), with the
+complete case manifest, script/checkout and executable identities, and status.
+Copy author_test_support.py alongside this script when replaying from a bundle.
 """
 from collections import Counter
+from datetime import datetime, timezone
+from decimal import Decimal
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -15,21 +21,43 @@ import subprocess
 import sys
 import tempfile
 
+import author_test_support
+from author_test_support import decode_json, encode_json, file_identity, resolve_binary, source_identity
+
 TBLGEN = os.environ.get("TBLGEN")
 RUN = os.environ.get("SUCCSYNC_RUN")
 ROOT = Path.cwd()
 NS = ("pg_catalog", "information_schema", "pg_toast")
+EXPECTED_CASE_NAMES = (
+    "filter", "aggregate", "grouped", "empty_global", "empty_grouped", "weighted",
+    "composite", "duplicate_key", "null_keys", "reuse_and_alias", "on", "post",
+    "order_reverse", "output_alias_swap", "output_same_source", "output_physical_swap",
+    "order_derive_rename", "order_after_aggregate", "order_after_unpivot",
+)
+OFFLINE_CASE_NAMES = (
+    "order_reverse", "output_alias_swap", "output_same_source", "output_physical_swap",
+    "order_derive_rename", "order_after_aggregate", "order_after_unpivot",
+)
+VALUE_COMPARISON_POLICY = (
+    "NULL is distinct from every scalar. C requires JSON strings. I/N accept JSON "
+    "integers and finite decimals with exact numeric equality (1 equals 1.0); I values "
+    "must be integral. Booleans, numeric strings, containers, and other declared "
+    "types are rejected. JSON decimals are parsed and reported without float rounding. "
+    "Direct Python float expectations use their JSON decimal representation. "
+    "No rounding or tolerance is applied. Returned column "
+    "metadata is retained verbatim; this is not a full engine type/precision check."
+)
 
 
 def write(path, obj):
-    path.write_text(json.dumps(obj, ensure_ascii=False, indent=2))
+    path.write_text(encode_json(obj), encoding="utf-8")
 
 
 def tbl(*argv):
-    p = subprocess.run([TBLGEN, *argv], text=True, capture_output=True)
+    p = subprocess.run([resolve_binary(TBLGEN), *argv], text=True, capture_output=True)
     if p.returncode:
         raise RuntimeError(p.stderr)
-    return json.loads(p.stdout)
+    return decode_json(p.stdout)
 
 
 def field(name, kind="I"):
@@ -309,8 +337,15 @@ def run_case(work, defs, name, steps, fields, expected):
         if not r.stdout.strip():
             item[flag] = {"exit": r.returncode, "error": "no JSON envelope"}
             continue
-        envelope = json.loads(r.stdout)
-        result = envelope.get("result", {})
+        try:
+            envelope = decode_json(r.stdout)
+        except (ValueError, TypeError):
+            item[flag] = {"exit": r.returncode, "error": "invalid JSON envelope"}
+            continue
+        if not isinstance(envelope, dict) or not isinstance(envelope.get("result"), dict):
+            item[flag] = {"exit": r.returncode, "error": "invalid result envelope"}
+            continue
+        result = envelope["result"]
         if r.returncode or not envelope.get("ok"):
             item[flag] = {
                 "exit": r.returncode,
@@ -321,39 +356,118 @@ def run_case(work, defs, name, steps, fields, expected):
                 },
             }
         elif flag == "--sql":
-            item["sql"] = result["sql"]
-            item["sql_matches"] = sql_matches(name, result["sql"])
+            if not isinstance(result.get("sql"), str):
+                item[flag] = {"exit": r.returncode, "error": "missing SQL text"}
+            else:
+                item["sql"] = result["sql"]
+                item["sql_matches"] = sql_matches(name, result["sql"])
         else:
             item.update(compare_rows(result, fields, expected))
     return item
 
 
 def compare_rows(result, fields, expected):
-    """Keep engine order observable; name alignment is diagnostic evidence only."""
-    cols = [f["name"] for f in result["columns"]]
+    """Keep raw order and values observable, comparing the declared I/N/C contract.
+
+    I/N may use either JSON numeric representation, subject to exact equality and
+    integral I values. Python's bool/int equality must never cross that boundary.
+    Name alignment is diagnostic only; raw column order remains a passing gate.
+    """
+    raw_columns = result.get("columns")
+    cols = ([f.get("name") if isinstance(f, dict) else None for f in raw_columns]
+            if isinstance(raw_columns, list) else [])
     wanted = [f["name"] for f in fields]
-    rows = result["rows"]
+    kinds = [f.get("dataType") for f in fields]
+    rows = result.get("rows")
     item = {
         "columns": cols,
+        "raw_columns": raw_columns,
         "expected_columns": wanted,
+        "expected_fields": fields,
         "actual": rows,
         "column_order_matches": cols == wanted,
+        "value_types_match": False,
         "values_match_by_name": False,
         "matches": False,
     }
-    if (len(set(cols)) != len(cols) or len(cols) != len(wanted)
-            or set(cols) != set(wanted) or any(len(row) != len(cols) for row in rows)):
+    if (not wanted or any(not isinstance(name, str) for name in cols)
+            or len(set(wanted)) != len(wanted) or len(set(cols)) != len(cols)
+            or len(cols) != len(wanted) or set(cols) != set(wanted)
+            or not isinstance(rows, list)
+            or any(not isinstance(row, (list, tuple)) or len(row) != len(cols) for row in rows)
+            or any(not isinstance(row, (list, tuple)) or len(row) != len(wanted) for row in expected)):
         return item
+    if any(kind not in ("I", "N", "C") for kind in kinds):
+        item["value_type_error"] = "unsupported declared output dataType"
+        return item
+
+    def value_key(value, kind):
+        if value is None:
+            return ("null",)
+        if kind == "C":
+            if type(value) is not str:
+                raise ValueError("C requires a JSON string or NULL")
+            return ("string", value)
+        if type(value) not in (int, float, Decimal):
+            raise ValueError("I/N requires a JSON number or NULL, not a boolean or string")
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("I/N requires finite numbers")
+        number = Decimal(str(value)) if type(value) is float else Decimal(value)
+        if not number.is_finite():
+            raise ValueError("I/N requires finite numbers")
+        if kind == "I" and number != number.to_integral_value():
+            raise ValueError("I requires an integral number")
+        return ("number", number)
+
     idx = [cols.index(name) for name in wanted]
-    aligned = [tuple(row[i] for i in idx) for row in rows]
-    item["values_match_by_name"] = Counter(aligned) == Counter(map(tuple, expected))
+    try:
+        aligned = [tuple(value_key(row[i], kind) for i, kind in zip(idx, kinds)) for row in rows]
+        expected_keys = [tuple(value_key(value, kind) for value, kind in zip(row, kinds))
+                         for row in expected]
+    except ValueError as error:
+        item["value_type_error"] = str(error)
+        return item
+    item["value_types_match"] = True
+    item["values_match_by_name"] = Counter(aligned) == Counter(expected_keys)
     item["matches"] = item["column_order_matches"] and item["values_match_by_name"]
     return item
 
 
+def validated_cases(registry, expected_names=EXPECTED_CASE_NAMES):
+    """Fail closed before any compiler/engine work if the fixed inventory drifts."""
+    registry = list(registry)
+    if not expected_names or len(set(expected_names)) != len(expected_names):
+        raise ValueError("expected case manifest must be nonempty and unique")
+    if any(not isinstance(case, (list, tuple)) or len(case) != 4
+           or not isinstance(case[0], str) for case in registry):
+        raise ValueError("malformed case registry")
+    names = [case[0] for case in registry]
+    if len(names) != len(set(names)):
+        raise ValueError("duplicate case name")
+    if set(names) != set(expected_names):
+        missing = sorted(set(expected_names) - set(names))
+        extra = sorted(set(names) - set(expected_names))
+        raise ValueError(f"case manifest mismatch: missing={missing}, unexpected={extra}")
+    return registry
+
+
+def report_passes(report):
+    """Every named case must finish both checks; _meta is never a test result."""
+    if (not EXPECTED_CASE_NAMES or len(set(EXPECTED_CASE_NAMES)) != len(EXPECTED_CASE_NAMES)
+            or set(report) - {"_meta"} != set(EXPECTED_CASE_NAMES)):
+        return False
+    return all(isinstance(report[name], dict) and report[name].get("status") == "complete"
+               and report[name].get("matches") is True
+               and report[name].get("sql_matches") is True for name in EXPECTED_CASE_NAMES)
+
+
 def main():
+    global TBLGEN, RUN
+    registry = validated_cases(cases())
     if not TBLGEN or not RUN:
         raise SystemExit("Set TBLGEN and SUCCSYNC_RUN to the compiler and configured preview launcher")
+    TBLGEN = resolve_binary(TBLGEN)
+    RUN = str(Path(RUN).resolve(strict=True))
     cfg = json.loads((ROOT / "package.json").read_text())
     sync = cfg["syncConfig"]
     if sync["currentDevelopment"]["project"] != "DEV":
@@ -362,17 +476,50 @@ def main():
     os.environ["SUCCSYNC_SERVER"] = server["serverUrl"]
     os.environ["SUCCSYNC_AUTO_UPDATE"] = "0"
     parent = ROOT / "projects" / cfg["syncConfig"]["currentDevelopment"]["project"] / "data/tables"
-    report = {}
-    with tempfile.TemporaryDirectory(dir=parent, prefix="n7_author_foundation_") as tmp:
-        work = Path(tmp)
-        defs = sources(work)
-        for name, steps, out_fields, expected in cases():
-            item = run_case(work, defs, name, steps, out_fields, expected)
-            report[name] = item
-            if os.environ.get("N7_REPORT"):
-                write(Path(os.environ["N7_REPORT"]), report)
-            print(name, {k: v for k, v in item.items() if k != "sql"}, flush=True)
-    return 0 if all(v.get("matches") and v.get("sql_matches") for v in report.values()) else 1
+    report = {name: {"status": "pending"} for name in EXPECTED_CASE_NAMES}
+    report["_meta"] = {
+        "schema_version": 2,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "expected_case_names": list(EXPECTED_CASE_NAMES),
+        "case_names": [case[0] for case in registry],
+        "expected_case_count": len(EXPECTED_CASE_NAMES),
+        "runner_source": source_identity([__file__, author_test_support.__file__]),
+        "compiler_binary": file_identity(TBLGEN),
+        "preview_launcher": file_identity(RUN),
+        "value_comparison_policy": VALUE_COMPARISON_POLICY,
+        "completed_case_names": [],
+        "passed": False,
+    }
+
+    def save_report():
+        if os.environ.get("N7_REPORT"):
+            write(Path(os.environ["N7_REPORT"]), report)
+
+    save_report()
+    try:
+        with tempfile.TemporaryDirectory(dir=parent, prefix="n7_author_foundation_") as tmp:
+            work = Path(tmp)
+            defs = sources(work)
+            for name, steps, out_fields, expected in registry:
+                report[name] = {"status": "running"}
+                save_report()
+                try:
+                    item = run_case(work, defs, name, steps, out_fields, expected)
+                    item["status"] = "complete"
+                except Exception as error:
+                    # Launcher stderr/configuration may contain credentials.
+                    # Preserve the failed phase without copying those strings.
+                    item = {"status": "error", "error_type": type(error).__name__}
+                report[name] = item
+                report["_meta"]["completed_case_names"] = [
+                    case for case in EXPECTED_CASE_NAMES if report[case].get("status") == "complete"]
+                save_report()
+                print(name, {k: v for k, v in item.items() if k != "sql"}, flush=True)
+    finally:
+        report["_meta"]["finished_at"] = datetime.now(timezone.utc).isoformat()
+        report["_meta"]["passed"] = report_passes(report)
+        save_report()
+    return 0 if report_passes(report) else 1
 
 
 if __name__ == "__main__":

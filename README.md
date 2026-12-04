@@ -31,6 +31,8 @@ tblgen check projects/P
 
 `check` 接受目录：在项目目录（含 `data/`）内会解析模型引用和脚本路径，核对字段沿袭和 Script 节点与脚本 `fieldsInfo` 的字段名，并检查 `.action.ts` 规则。带 `dataFlow` 的 Ods 也会检查。已知未完成脚本会报告 `warn.script.placeholder`，依赖模型会报告 `warn.ref.script.placeholder`；警告不改变成功退出码。它只做离线校验，不能证明数据库、SQL 或脚本实际运行成功。
 
+目录扫描会跟随目录符号链接；每个显式目录参数内，同一实际目录只扫描一次，指回祖先的循环返回 I/O 诊断和退出码 2。排序与串并行结果一致，显式重复的文件或目录参数仍分别处理。
+
 ### 作者接口
 
 从上游模型和固定输出合同生成单表加工时可使用 `tblgen author gen model.author.json -o target.tbl`。通过 `author schema` 查询语法，`author explain` 检查列绑定与类型，`author spec` 查看 lowered spec。参见[作者格式](docs/author.md)及[完整合成样例](examples/orders.author.json)。
@@ -59,6 +61,8 @@ DSL 根据已读取字段声明处理逻辑名中的点号或 `=`，例如 `dail
 
 Ods 的 `--source-*` 属于源 DbTable，`--table/--schema/--datasource` 属于目标模型，源目标可以使用同一数据源。旧版本可显式传 `--version 4.0.0`。`new script` 根据最终 `-o` 位置寻找项目；无法定位且没有 `--script-out`/`--no-script` 时会报错。
 
+`new script --script-name <名称>` 可指定脚本名，缺省为 `md5(--table)`；`--script-out` 指定脚本文件位置，不能与 `--no-script` 同用。全部可选参数以 `tblgen --help` 为准。
+
 ### 存量反解与验证范围
 
 `decompile` 优先生成可编辑 nodes，并以受限 `wire` 提示保留已支持的保存表示；真实冲突或未知内容仍保真回退。stderr JSON 给出 rawNode/archive 的原因和位置，stdout 的规格结构不变。不要通过删除未知属性来强迫 typed 反解。
@@ -84,6 +88,21 @@ Ods 的 `--source-*` 属于源 DbTable，`--table/--schema/--datasource` 属于�
 产物名前缀 `tblgen-` 后接发布标签（`vX.Y.Z`），上表使用 v0.1.1 演示命名规则。
 
 维护者可运行 `cargo test --locked` 和 `cargo build --release --locked --target <TARGET>`。交叉编译需要相应目标标准库和链接器；发布前在目标系统运行 `schema` 及 `gen → check` 冒烟测试。
+
+仓库通过 `rust-toolchain.toml` 固定 Rust 1.100.1 和 rustfmt。普通分支及发布标签都运行格式、Rust 和统一离线门禁；标签门禁直接测试待上传的 Linux 二进制。Linux/POSIX 上的本地复跑方式：
+
+```sh
+cargo fmt --all --check
+cargo test --locked
+cargo build --release --locked
+python3 -m venv .ci-venv
+.ci-venv/bin/python -m pip install -r requirements-ci.txt
+TBLGEN="$PWD/target/release/tblgen" .ci-venv/bin/python scripts/check_author.py
+```
+
+统一入口要求显式 `TBLGEN` 并打印二进制 SHA；无效路径或 Python `-O` 直接失败。它运行八套离线检查，包括独立 JSON Schema 校验、逐步行值解释器、预览验收负控，以及必须先取得真实拒读证据的权限检查。无法建立权限条件时失败，不以跳过断言视为通过。它不连接实际业务服务。
+
+十九项通用引擎预览与酒店原合同是两组验收。[酒店只读重放入口](docs/hotel-preview-acceptance.md) 固定日经营/渠道、原合同/DEV 对齐变体四项，保存原始响应、输入哈希和未验证状态；离线 mock 通过不能关闭酒店验收。
 
 三个平台二进制齐备后，用 `python3 scripts/package_skill.py <tag> <dist目录>` 生成技能包 zip（写入 dist 目录，已存在则拒绝覆盖）；它读取 `skill/tblgen/` 下的模板并按二进制实测 SHA-256 生成 `release.json` 清单。
 
