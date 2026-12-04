@@ -3,7 +3,174 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use super::{err, src, warn};
-use crate::model::{cite, ptr_escape, skipped_field, Diag};
+use crate::model::{cite, evolve_names, ptr_escape, skipped_field, Diag};
+
+/// Reuse saved aliases by direct input binding, not by originalField: many
+/// independent columns can legitimately share one original-field label.
+/// Left/full joins keep both keys. Other join types need condition-aware
+/// pruning, so use the saved layout rather than guessing for those.
+fn refreshed_join_names(
+    node: &Value,
+    nodes: &serde_json::Map<String, Value>,
+) -> Option<Vec<String>> {
+    let inputs = node["inputNodes"].as_array()?;
+    let conditions = node["joinConditions"].as_array()?;
+    if inputs.len() < 2
+        || conditions.len() + 1 != inputs.len()
+        || !conditions
+            .iter()
+            .all(|c| matches!(c["joinType"].as_str(), Some("LeftJoin" | "FullJoin")))
+    {
+        return None;
+    }
+    let mut bindings = HashMap::new();
+    for f in node["fields"].as_array()? {
+        let source = (
+            f["inputNode"].as_str()?.to_uppercase(),
+            f["inputField"].as_str()?.to_uppercase(),
+        );
+        if bindings.insert(source, f).is_some() {
+            return None;
+        }
+    }
+    let mut used = HashSet::new();
+    let mut result = Vec::new();
+    for key in inputs {
+        let key = key.as_str()?;
+        let input = nodes.get(key)?;
+        let alias = input["alias"].as_str().unwrap_or(key).to_uppercase();
+        for f in input["fields"].as_array()? {
+            // getFieldsInfo() on ordinary input nodes excludes hidden fields
+            // before Join allocates logical names (including numeric suffixes).
+            if f["hidden"] == true || skipped_field(f) {
+                continue;
+            }
+            let name = f["name"].as_str()?;
+            let saved = bindings.get(&(alias.clone(), name.to_uppercase()));
+            let mut display = saved
+                .and_then(|v| v["name"].as_str())
+                .unwrap_or(name)
+                .to_owned();
+            let mut suffix = 0;
+            while !used.insert(display.to_uppercase()) {
+                if saved.is_some() {
+                    return None;
+                }
+                suffix += 1;
+                display = format!("{name}({suffix})");
+            }
+            let visible = saved.copied().unwrap_or(f);
+            if !skipped_field(visible) && visible["hidden"] != true {
+                result.push(display);
+            }
+        }
+    }
+    Some(result)
+}
+
+/// Follow the terminal Select chain back to a known layout; do not treat
+/// intermediate fields arrays as executable RemoveField steps.
+fn check_refresh_inputs(
+    diags: &mut Vec<Diag>,
+    nodes: &serde_json::Map<String, Value>,
+    output: &Value,
+    contract: &[Value],
+) {
+    fn parent(n: &Value) -> Option<&str> {
+        let [p] = n.get("inputNodes")?.as_array()?.as_slice() else {
+            return None;
+        };
+        p.as_str()
+    }
+    let mut selects = Vec::new();
+    let mut seen = HashSet::new();
+    let mut node = output;
+    loop {
+        let Some(key) = parent(node) else { return };
+        if !seen.insert(key) {
+            return;
+        }
+        let Some(p) = nodes.get(key) else { return };
+        node = p;
+        if node["type"] != "Select" {
+            break;
+        }
+        selects.push(node);
+    }
+    let Some(fields) = node["fields"].as_array() else {
+        return;
+    };
+    let mut names: Vec<_> = (node["type"] == "Join")
+        .then(|| refreshed_join_names(node, nodes))
+        .flatten()
+        .unwrap_or_else(|| {
+            fields
+                .iter()
+                .filter(|f| !skipped_field(f) && f["hidden"] != true)
+                .filter_map(|f| f["name"].as_str().map(str::to_owned))
+                .collect()
+        });
+    for select in selects.into_iter().rev() {
+        for step in select["steps"].as_array().into_iter().flatten() {
+            if evolve_names(&mut names, step) != Ok(true) {
+                return;
+            }
+        }
+        // Saved aliases and visibility overrides are applied on refresh;
+        // absence from a Select's fields array alone is not a RemoveField.
+        if let Some(fs) = select["fields"].as_array() {
+            let mut overrides = HashMap::new();
+            for f in fs {
+                let Some(name) = f["name"].as_str() else {
+                    continue;
+                };
+                let input = f["inputField"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(name);
+                if overrides
+                    .insert(
+                        input.to_uppercase(),
+                        (name, f["hidden"] == true || skipped_field(f)),
+                    )
+                    .is_some()
+                {
+                    return; // ambiguous refresh binding
+                }
+            }
+            names.retain_mut(|n| match overrides.get(&n.to_uppercase()) {
+                Some((_, true)) => false,
+                Some((name, false)) => {
+                    *n = (*name).to_owned();
+                    true
+                }
+                None => true,
+            });
+        }
+    }
+    let inputs: HashSet<_> = contract
+        .iter()
+        .filter_map(|f| {
+            f["inputField"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or(f["name"].as_str())
+        })
+        .map(str::to_uppercase)
+        .collect();
+    let extra: Vec<_> = names
+        .into_iter()
+        .filter(|n| !inputs.contains(&n.to_uppercase()))
+        .collect();
+    if !extra.is_empty() {
+        diags.push(warn(
+            "/dataFlow/nodes/default/fields".into(),
+            "output.refresh.passthrough",
+            "web/static-file/dw/dataflow/nodeimpl.ts Output.BuilderContributor#getFields",
+            format!("Designer refresh can carry unbound predecessor fields into Output: {extra:?}; these are logical names, not original-field labels or evidence of physical table columns"),
+        ));
+    }
+}
 
 /// Container keys that may nest field lists inside a partition entry
 /// (folders / date hierarchies).
@@ -128,6 +295,9 @@ pub(super) fn check_output_partition(
     };
     if farr.is_empty() {
         return;
+    }
+    if def["type"] == "Output" {
+        check_refresh_inputs(diags, nodes_obj, def, farr);
     }
     let mut dim_names = PartitionNames::default();
     let mut meas_names = PartitionNames::default();
