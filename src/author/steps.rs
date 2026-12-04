@@ -291,6 +291,19 @@ fn aggregate_inputs(
         groups.push(name.clone());
         marker = Some(name);
     }
+    // Agg refresh enumerates every predecessor column, including undeclared
+    // numeric measures which would reappear as visible SUM results. Copy the
+    // operands first, then remove original columns that are not grouping keys.
+    let drop: Vec<_> = plan
+        .scope
+        .0
+        .iter()
+        .filter(|column| !groups.iter().any(|group| field_eq(group, column.name())))
+        .map(Column::name)
+        .collect();
+    if !drop.is_empty() {
+        steps.push(json!({"type":"RemoveField","fields":drop}));
+    }
     let node = plan.select_node(steps);
     plan.push(
         node,
@@ -392,9 +405,26 @@ fn aggregate(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
         });
         f["aggType"] = json!(function);
         f["inputField"] = json!(operands[i]);
+        f["hidden"] = json!(false);
+        // The designer refreshes Agg fields from their operands and then
+        // reapplies explicit edits. Preserve the complete metric intent: type
+        // alone does not retain its name, function, role or visibility.
+        f["modifiedInfo"] = json!({
+            "name": name,
+            "aggType": function,
+            "hidden": false,
+            "dataType": f["dataType"],
+            "length": f["length"],
+            "decimal": f["decimal"],
+            "isDimension": false
+        });
         fields.push(f);
         metric_plan.push(json!({"id":id,"fn":function,"inputId":input.id}));
     }
+    // The designer stores direct group identifiers in uppercase and compares
+    // them to uppercase field names while refreshing. Preserve field spelling
+    // in the actual projection and normalize only these lookup identifiers.
+    let groups: Vec<_> = groups.iter().map(|name| name.to_uppercase()).collect();
     let node = json!({"key":key,"alias":key,"type":"Agg","inputs":[plan.head],"config":{"groupFields":groups},"fields":fields});
     plan.scope = Scope(columns);
     plan.push(

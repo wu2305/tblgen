@@ -29,22 +29,85 @@ fn hidden(f: &Value) -> bool {
 }
 
 fn has_exp(f: &Value) -> bool {
-    f.get("exp")
-        .and_then(Value::as_str)
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false)
+    nonblank_str(f, "exp").is_some()
 }
 
-fn upstream_names(node: &Value) -> HashSet<String> {
-    object_array(node, "fields")
-        .unwrap_or(&[])
+fn nonblank_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    nonempty_str(v, key).filter(|s| java_nonblank(s))
+}
+
+fn java_nonblank(s: &str) -> bool {
+    // The loader uses Character.isWhitespace, which differs from Rust trim
+    // for nonbreaking spaces and the ASCII file/group/record/unit separators.
+    !s.chars().all(|c| {
+        matches!(c,
+            '\t'..='\r' | '\u{1c}'..='\u{20}' | '\u{1680}' |
+            '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200a}' |
+            '\u{2028}' | '\u{2029}' | '\u{205f}' | '\u{3000}')
+    })
+}
+
+fn valid_agg_type(value: &str) -> bool {
+    crate::model::FIELD_AGGREGATION_TYPES.contains(&value)
+}
+
+fn loaded_input(f: &Value) -> Option<(&'static str, &str)> {
+    nonblank_str(f, "inputField")
+        .map(|input| ("inputField", input))
+        .or_else(|| {
+            if has_exp(f) {
+                None
+            } else {
+                nonblank_str(f, "name").map(|name| ("name", name))
+            }
+        })
+}
+
+/// Ordered lookup candidates after field loading. A physical-name
+/// fallback can still succeed after an earlier candidate has been consumed.
+/// This only proves bindings against the known single predecessor's fields;
+/// it does not evaluate expressions or infer an unknown query projection.
+fn input_candidates(f: &Value) -> Vec<(&'static str, String)> {
+    let mut candidates = Vec::new();
+    // Loading a direct field supplies its name when inputField is blank, even
+    // when extraction (and therefore the physical fallback) is disabled.
+    if let Some((attribute, input)) = loaded_input(f) {
+        if let Some(node) = nonblank_str(f, "inputNode") {
+            candidates.push((
+                attribute,
+                format!(
+                    "[{}].[{}]",
+                    node.replace(']', "]]"),
+                    input.replace(']', "]]")
+                )
+                .to_uppercase(),
+            ));
+        }
+        candidates.push((attribute, input.to_uppercase()));
+    }
+    if f.get("extractable").and_then(Value::as_bool) != Some(false) {
+        let key = if f.get("dbfield").is_some() {
+            "dbfield"
+        } else {
+            "name"
+        };
+        if let Some(physical) = nonblank_str(f, key) {
+            candidates.push((key, physical.to_uppercase()));
+        }
+    }
+    candidates
+}
+
+fn upstream_exact_names(node: &Value) -> Option<HashSet<String>> {
+    object_array(node, "fields")?
         .iter()
-        .filter_map(|f| field_name(f).map(str::to_uppercase))
+        .filter(|f| !skipped_field(f))
+        .map(|f| field_name(f).map(str::to_owned))
         .collect()
 }
 
-/// Report visible, direct aggregate result risks from primary metadata. These
-/// warnings identify shapes needing save/query verification; they do not prove
+/// Report aggregate result and ordered input-conversion risks from primary
+/// metadata. These warnings identify shapes needing save/query verification; they do not prove
 /// that a particular deployed designer rewrites a type or drops a column.
 fn check_result_risks(
     diags: &mut Vec<Diag>,
@@ -59,23 +122,26 @@ fn check_result_risks(
         "{}; docs/author-foundation-preview.md; docs/pr52-pr53-integration-review.md (Issue #54 CF-02)",
         cite::AGG_NODE
     );
-    // Keep one earlier output per operand; never compare all pairs of fields.
-    let mut operands: HashMap<String, (usize, &str, &str)> = HashMap::new();
+    let mut remaining = pred_fields.cloned().unwrap_or_default();
+    let mut consumed: HashMap<String, (usize, &str)> = HashMap::new();
     for (i, f) in fields.iter().enumerate() {
-        if hidden(f) || skipped_field(f) || has_exp(f) {
+        if skipped_field(f) {
             continue;
         }
-        let (Some(name), Some(agg_type)) = (field_name(f), nonempty_str(f, "aggType")) else {
+        let Some(name) = field_name(f) else {
             continue;
         };
-        // Group membership wins over aggType in the observed contributor path.
-        if group_set.contains(&name.to_uppercase()) {
-            continue;
-        }
+        let grouped = group_set.contains(&name.to_uppercase());
 
         // COUNT accepts character operands. Only incompatible result metadata
         // is evidence here; numeric N is also compatible with an integer count.
-        if agg_type.eq_ignore_ascii_case("COUNT") {
+        if !group_set.is_empty()
+            && !hidden(f)
+            && !has_exp(f)
+            && !grouped
+            // Direct fields lose a stale isAggFun flag during field loading.
+            && matches!(nonblank_str(f, "aggType"), Some("COUNT" | "DISTINCTCOUNT"))
+        {
             if let Some(data_type @ ("C" | "D" | "T" | "P" | "M" | "X" | "J" | "U")) =
                 nonempty_str(f, "dataType")
             {
@@ -84,32 +150,45 @@ fn check_result_risks(
                     "agg.count.type",
                     count_source,
                     format!(
-                        "Agg node {:?} COUNT field {:?} declares nonnumeric dataType {:?}; COUNT has an integer result regardless of operand type (the author generator uses I). Saved metadata may introduce casts or downstream type mismatches; verify saved metadata and returned types on the deployed build",
+                        "Agg node {:?} count field {:?} declares nonnumeric dataType {:?}; COUNT and DISTINCTCOUNT have an integer result regardless of operand type (the author generator uses I for COUNT). Saved metadata may introduce casts or downstream type mismatches; verify saved metadata and returned types on the deployed build",
                         node_key, name, data_type
                     ),
                 ));
             }
         }
 
-        let Some(input_field) = nonempty_str(f, "inputField") else {
-            continue;
-        };
-        let input_key = input_field.to_uppercase();
-        // Limit the shared-operand warning to a known single-input binding.
-        // Missing inputs are diagnosed separately; implicit and expression
-        // resolution are outside this bounded check.
-        if !pred_fields.is_some_and(|names| names.contains(&input_key)) {
+        if pred_fields.is_none() {
             continue;
         }
-        let previous = operands.entry(input_key).or_insert((i, name, agg_type));
-        if previous.0 != i && !field_eq(previous.1, name) {
+        let candidates = input_candidates(f);
+        if let Some((_, key)) = candidates.iter().find(|(_, key)| remaining.contains(key)) {
+            remaining.remove(key);
+            consumed.insert(key.clone(), (i, name));
+            continue;
+        }
+
+        // All loader-retained fields can consume an input, including hidden,
+        // calculated, grouped, and default-aggregation fields. A later hidden
+        // non-grouped result need not be projected; a later expression can
+        // create its own result. Neither alone proves a lost visible column.
+        if (hidden(f) && !grouped) || has_exp(f) {
+            continue;
+        }
+        if let Some((attribute, key, previous)) = candidates.iter().find_map(|(attribute, key)| {
+            consumed
+                .get(key)
+                .map(|previous| (*attribute, key, previous))
+        }) {
+            if field_eq(previous.1, name) {
+                continue;
+            }
             diags.push(warn(
-                format!("{}/fields/{}/inputField", base, i),
+                format!("{}/fields/{}/{}", base, i, attribute),
                 "agg.inputField.shared",
                 &shared_source,
                 format!(
-                    "Agg node {:?} fields/{} {:?} ({}) and fields/{} {:?} ({}) share inputField {:?}; name-keyed conversion may collapse or rebind these distinct outputs. Independent operands avoid this shared-input shape; verify saved metadata and returned columns on the deployed build",
-                    node_key, previous.0, previous.1, previous.2, i, name, agg_type, input_field
+                    "Agg node {:?} fields/{} {:?} already consumes upstream field {:?} needed by fields/{} {:?}; ordered input conversion may collapse or rebind this visible or grouped result, and no known independent fallback remains. Verify saved metadata and returned columns on the deployed build",
+                    node_key, previous.0, previous.1, key, i, name
                 ),
             ));
         }
@@ -128,11 +207,17 @@ pub(super) fn check_agg(
     inputs: &[String],
 ) {
     let source = agg_source();
-    let pred_fields = if inputs.len() == 1 {
-        nodes_obj.get(&inputs[0]).map(upstream_names)
+    let pred_exact_fields = if inputs.len() == 1 {
+        nodes_obj.get(&inputs[0]).and_then(upstream_exact_names)
     } else {
         None
     };
+    let pred_fields = pred_exact_fields.as_ref().map(|names| {
+        names
+            .iter()
+            .map(|name| name.to_uppercase())
+            .collect::<HashSet<_>>()
+    });
     let upstream_known = pred_fields.as_ref().is_some_and(|s| !s.is_empty());
 
     let group_set: HashSet<String> = node
@@ -141,22 +226,129 @@ pub(super) fn check_agg(
         .map(|arr| {
             arr.iter()
                 .filter_map(Value::as_str)
+                .filter(|s| java_nonblank(s))
                 .map(str::to_uppercase)
                 .collect()
         })
         .unwrap_or_default();
 
     if let Some(fields) = object_array(node, "fields") {
+        if let (Some(names), Some(groups)) =
+            (pred_fields.as_ref(), object_array(node, "groupFields"))
+        {
+            for (i, group) in groups.iter().enumerate() {
+                let Some(group) = group.as_str().filter(|s| java_nonblank(s)) else {
+                    continue;
+                };
+                // Qualified expressions can use groupFieldsMap. Only literal
+                // references to known upstream names are established here.
+                if group.contains("].[")
+                    || !names.contains(&group.to_uppercase())
+                    || fields.iter().any(|f| {
+                        !skipped_field(f) && field_name(f).is_some_and(|name| field_eq(name, group))
+                    })
+                {
+                    continue;
+                }
+                diags.push(warn(
+                    format!("{}/groupFields/{}", base, i),
+                    "agg.groupby.unprojected",
+                    &source,
+                    format!(
+                        "Agg node {:?} groups by known upstream field {:?} without a corresponding primary field projection; a refresh may add it as a visible grouping column. Verify saved grouping projections and empty-input results before relying on an unprojected global-aggregation marker",
+                        node_key, group
+                    ),
+                ));
+            }
+        }
+        if group_set.is_empty()
+            && fields.iter().any(|f| {
+                !skipped_field(f) && nonblank_str(f, "aggType").is_some_and(valid_agg_type)
+            })
+        {
+            diags.push(warn(
+                format!("{}/groupFields", base),
+                "agg.groupby.empty",
+                &source,
+                format!(
+                    "Agg node {:?} has explicit aggregate declarations but empty groupFields; this branch forwards the predecessor query and does not apply those aggregate functions. Verify the intended global aggregation and returned rows on the deployed build",
+                    node_key
+                ),
+            ));
+        }
         for (i, f) in fields.iter().enumerate() {
+            if skipped_field(f) {
+                continue;
+            }
             let Some(name) = field_name(f) else { continue };
+
+            if let Some(agg_type) = nonblank_str(f, "aggType") {
+                if !valid_agg_type(agg_type) {
+                    diags.push(err(
+                        format!("{}/fields/{}/aggType", base, i),
+                        "agg.aggtype.invalid",
+                        &source,
+                        format!(
+                            "Agg node {:?} field {:?} has unsupported aggType {:?}; the field loader accepts only the exact uppercase aggregation enum values",
+                            node_key, name, agg_type
+                        ),
+                    ));
+                }
+            }
+
+            let mut count_input_invalid = false;
+            if !group_set.is_empty()
+                && matches!(nonblank_str(f, "aggType"), Some("COUNT" | "DISTINCTCOUNT"))
+            {
+                if let Some(names) = pred_exact_fields.as_ref().filter(|names| !names.is_empty()) {
+                    let binding = loaded_input(f);
+                    if !binding.is_some_and(|(_, input)| names.contains(input)) {
+                        count_input_invalid = true;
+                        let (attribute, detail) = match binding {
+                            Some((attribute, input))
+                                if names.iter().any(|name| field_eq(name, input)) =>
+                            {
+                                (
+                                    attribute,
+                                    format!(
+                                        "input {:?} differs in case from the upstream logical name",
+                                        input
+                                    ),
+                                )
+                            }
+                            Some((attribute, input)) => (
+                                attribute,
+                                format!("input {:?} is not an upstream logical name", input),
+                            ),
+                            None => (
+                                "inputField",
+                                "no inputField remains after loading this expression field"
+                                    .to_owned(),
+                            ),
+                        };
+                        diags.push(err(
+                            format!("{}/fields/{}/{}", base, i, attribute),
+                            "agg.count.inputField",
+                            &source,
+                            format!(
+                                "Agg node {:?} count field {:?}: {}; count type conversion requires an exact, case-sensitive inputField match on predecessor {:?}. Physical-name and qualified-name fallbacks do not satisfy that lookup",
+                                node_key, name, detail, inputs[0]
+                            ),
+                        ));
+                    }
+                }
+            }
 
             // The primary fields copy determines the executable projection.
             // Mirror inputField copies may be stale editor metadata and are
             // deliberately not used as independent hard-error evidence.
-            if upstream_known && !has_exp(f) {
+            if upstream_known && !has_exp(f) && !count_input_invalid {
                 if let Some(input_field) = nonempty_str(f, "inputField") {
                     let names = pred_fields.as_ref().unwrap();
-                    if !names.contains(&input_field.to_uppercase()) {
+                    if !input_candidates(f)
+                        .iter()
+                        .any(|(_, key)| names.contains(key))
+                    {
                         diags.push(err(
                             format!("{}/fields/{}/inputField", base, i),
                             "field.inputField.missing",
@@ -178,7 +370,7 @@ pub(super) fn check_agg(
                 .get("isDimension")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let aggregated = nonempty_str(f, "aggType").is_some();
+            let aggregated = nonblank_str(f, "aggType").is_some();
             if upstream_known
                 && is_dim
                 && !hidden(f)
@@ -187,19 +379,23 @@ pub(super) fn check_agg(
                 && nonempty_str(f, "inputField").is_none()
                 && group_set.contains(&name.to_uppercase())
                 && !pred_fields.as_ref().unwrap().contains(&name.to_uppercase())
+                && !input_candidates(f)
+                    .iter()
+                    .any(|(_, key)| pred_fields.as_ref().unwrap().contains(key))
             {
                 diags.push(err(
                     format!("{}/fields/{}/inputField", base, i),
                     "field.inputField.missing",
                     &source,
                     format!(
-                        "Agg node {:?} grouped field {:?} has no inputField and its implicit same-named upstream field is missing on predecessor {:?}",
+                        "Agg node {:?} grouped field {:?} has no inputField and its implicit same-named upstream field or physical-name fallback is missing on predecessor {:?}",
                         node_key, name, inputs[0]
                     ),
                 ));
             }
 
-            if is_dim
+            if !group_set.is_empty()
+                && is_dim
                 && !hidden(f)
                 && !has_exp(f)
                 && !aggregated
@@ -219,7 +415,7 @@ pub(super) fn check_agg(
             // The tested executor accepts mirror conflicts and uses fields as
             // the winner. Surface the ambiguity as a warning rather than a
             // false execution error.
-            let primary_agg = nonempty_str(f, "aggType");
+            let primary_agg = nonblank_str(f, "aggType");
             for array in ["dimensions", "measures"] {
                 let Some(arr) = object_array(node, array) else {
                     continue;
@@ -228,7 +424,7 @@ pub(super) fn check_agg(
                     if !field_name(copy).is_some_and(|cn| field_eq(cn, name)) {
                         continue;
                     }
-                    if let (Some(a), Some(b)) = (primary_agg, nonempty_str(copy, "aggType")) {
+                    if let (Some(a), Some(b)) = (primary_agg, nonblank_str(copy, "aggType")) {
                         if !field_eq(a, b) {
                             diags.push(warn(
                                 format!("{}/{}/{}/aggType", base, array, ci),

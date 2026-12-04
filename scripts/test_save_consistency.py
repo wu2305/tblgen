@@ -21,7 +21,7 @@ import unittest
 from author_output_refresh_oracle import Table, UnsupportedRefresh
 from author_test_support import ROOT, decode_json, encode_json, report_compiler, resolve_binary
 from save_consistency_oracle import (
-    SyntheticMismatch, compare_raw, evaluate, require_integer_count_metadata,
+    SyntheticMismatch, aggregate, compare_raw, evaluate, require_integer_count_metadata,
 )
 
 
@@ -144,7 +144,14 @@ class SaveConsistency(unittest.TestCase):
                 case = self.rows[case_name]
                 columns, rows = sqlite_reference(case, sql)
                 compare_raw(columns, rows, case["expected"])
-                self.assertEqual(self.checks[model]["warnings"], [])
+                expected_warnings = []
+                if model == "cf01_count_global.author.json":
+                    agg_key, = [key for key, node in self.wires[model]["dataFlow"]["nodes"].items()
+                                if node["type"] == "Agg"]
+                    expected_warnings = [("warn.agg.groupby.unprojected",
+                                          f"/dataFlow/nodes/{agg_key}/groupFields/0")]
+                self.assertEqual([(warning["rule"], warning["path"])
+                                  for warning in self.checks[model]["warnings"]], expected_warnings)
 
     def test_count_left_join_retains_unmatched_rows_without_counting_nulls(self):
         model = "cf01_count_left_join.author.json"
@@ -230,6 +237,28 @@ class SaveConsistency(unittest.TestCase):
                          [("warn.agg.inputField.shared", "/nodes/1/fields/2/inputField")])
         self.assertEqual([(warning["rule"], warning["path"]) for warning in self.checks[shared]["warnings"]],
                          [("warn.agg.inputField.shared", "/dataFlow/nodes/agg/fields/2/inputField")])
+
+    def test_group_references_fold_names_without_repairing_ambiguity_or_missing_groups(self):
+        table = Table(("straße", "amount"), (("g", 2), ("g", 3)))
+        node = {"fields": [
+            {"name": "straße", "inputField": "straße"},
+            {"name": "total", "inputField": "amount", "aggType": "SUM"},
+        ]}
+        for reference in ("straße", "STRASSE"):
+            with self.subTest(reference=reference):
+                node["groupFields"] = [reference]
+                result = aggregate(table, node, {})
+                self.assertEqual(result.columns, ("straße", "total"))
+                self.assertEqual(result.rows, (("g", 5),))
+        for references in ([], ["missing"], ["STRASSE", "missing"], ["straße", "STRASSE"],
+                           ["[source].[straße]"]):
+            with self.subTest(references=references), self.assertRaises(UnsupportedRefresh):
+                aggregate(table, {**node, "groupFields": references}, {})
+        duplicate = copy.deepcopy(node)
+        duplicate["groupFields"] = ["STRASSE"]
+        duplicate["fields"][1]["name"] = "STRASSE"
+        with self.assertRaises(UnsupportedRefresh):
+            aggregate(table, duplicate, {})
 
     def test_max_sum_nulls_large_integers_and_exact_decimals(self):
         # A narrow caller Decimal context must not round the independently

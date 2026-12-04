@@ -831,7 +831,13 @@ fn fields_fit_schema(f: &Value) -> bool {
         field
             .as_object()
             .map(|o| {
+                let modifications_fit = o.get("modifiedInfo").is_none_or(|value| {
+                    let mut diagnostics = Vec::new();
+                    crate::gen::validate_field_modifications(value, "", &mut diagnostics);
+                    !diagnostics.iter().any(|diag| !diag.is_warning())
+                });
                 o.keys().all(|k| field_key_allowed(k))
+                    && modifications_fit
                     && o.get("name")
                         .and_then(Value::as_str)
                         .map(|s| !s.is_empty())

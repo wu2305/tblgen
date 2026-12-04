@@ -135,5 +135,71 @@ class CompilerSelection(unittest.TestCase):
         self.assertEqual(command[4:], ["--manifest-path", str(ROOT / "Cargo.toml"), "--"])
 
 
+class AggregateGroupingRows(unittest.TestCase):
+    inputs = {"source": ([{"name": "straße"}, {"name": "amount"}],
+                         [{"straße": "g", "amount": 2}, {"straße": "g", "amount": 3}])}
+
+    def aggregate_wire(self, groups, global_count=False):
+        source_fields = [{"name": "straße"}, {"name": "amount"}]
+        fields = ([{"name": "total", "inputField": "amount", "aggType": "SUM"},
+                   {"name": "count", "inputField": "amount", "aggType": "COUNT"}]
+                  if global_count else
+                  [{"name": "straße", "inputField": "straße"},
+                   {"name": "total", "inputField": "amount", "aggType": "SUM"}])
+        nodes = {
+            "source": {"type": "ModelTable", "moduleTablePath": "source.tbl", "fields": source_fields},
+            "agg": {"type": "Agg", "inputNodes": ["source"], "fields": fields, "groupFields": groups},
+            "default": {"type": "Output", "inputNodes": ["agg"],
+                        "fields": [{"name": f["name"], "inputField": f["name"]} for f in fields]},
+        }
+        if global_count:
+            marker = {"name": "marker", "dataType": "I", "isDimension": True, "exp": "1"}
+            nodes["copies"] = {"type": "Select", "inputNodes": ["source"],
+                               "steps": [{"type": "AddField", "fields": ["marker"], "addField": marker}],
+                               "fields": [*source_fields, {"name": "marker", "inputField": "marker"}]}
+            nodes["agg"]["inputNodes"] = ["copies"]
+        return {"dataFlow": {"nodes": nodes}}
+
+    def result(self, value):
+        oracle = WireRows(value, self.inputs)
+        try:
+            return oracle.result()
+        finally:
+            oracle.close()
+
+    def test_group_references_use_unicode_name_folding_and_preserve_output_names(self):
+        for reference in ("straße", "STRASSE"):
+            with self.subTest(reference=reference):
+                self.assertEqual(self.result(self.aggregate_wire([reference])),
+                                 (["straße", "total"], [("g", 5)]))
+
+    def test_unknown_duplicate_or_partly_unprojected_groups_are_rejected(self):
+        for groups in ([], ["missing"], ["STRASSE", "missing"], ["straße", "STRASSE"],
+                       ["[source].[straße]"]):
+            with self.subTest(groups=groups), self.assertRaises(AssertionError):
+                self.result(self.aggregate_wire(groups))
+        duplicate = self.aggregate_wire(["STRASSE"])
+        duplicate["dataFlow"]["nodes"]["agg"]["fields"][1]["name"] = "STRASSE"
+        with self.assertRaises(AssertionError):
+            self.result(duplicate)
+
+    def test_unprojected_group_requires_a_proven_constant_marker(self):
+        for marker in ("marker", "MARKER"):
+            self.assertEqual(self.result(self.aggregate_wire([marker], global_count=True)),
+                             (["total", "count"], [(5, 2)]))
+        cleanup = self.aggregate_wire(["MARKER"], global_count=True)
+        parent = cleanup["dataFlow"]["nodes"]["copies"]
+        parent["steps"].append({"type": "RemoveField", "fields": ["straße"]})
+        parent["fields"] = [f for f in parent["fields"] if f["name"] != "straße"]
+        self.assertEqual(self.result(cleanup), (["total", "count"], [(5, 2)]))
+        for groups in ([], ["missing"], ["MARKER", "missing"]):
+            with self.subTest(groups=groups), self.assertRaises(AssertionError):
+                self.result(self.aggregate_wire(groups, global_count=True))
+        mutant = self.aggregate_wire(["MARKER"], global_count=True)
+        mutant["dataFlow"]["nodes"]["copies"]["steps"][0]["addField"]["exp"] = "2"
+        with self.assertRaises(AssertionError):
+            self.result(mutant)
+
+
 if __name__ == "__main__":
     unittest.main()

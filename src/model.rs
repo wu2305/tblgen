@@ -410,13 +410,13 @@ pub(crate) fn step_requires_existing_fields(ty: &str, step: &Value) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Field objects — closed whitelist of proved scalar keys only.
+// Field objects — closed keys, including a bounded designer modification map.
 // ---------------------------------------------------------------------------
 
 /// Allowed keys on a spec field object. `name`, `dataType`, `isDimension` are
-/// required; everything else optional scalar. No arbitrary JSON payloads, no
-/// `children`/hierarchy containers — anything richer goes through `raw` at
-/// the node level (which decompile uses via `rawNode` when needed).
+/// required. `modifiedInfo` preserves explicit local field edits when the
+/// designer refreshes upstream metadata; its supported keys are also closed.
+/// Other containers use node-level `raw` / `rawNode`.
 pub const FIELD_KEYS: &[&str] = &[
     // required triple
     "name",
@@ -440,6 +440,30 @@ pub const FIELD_KEYS: &[&str] = &[
     "extractable",
     "hidden",
     "isPrimaryKey",
+    "modifiedInfo",
+];
+
+/// Designer edits supported by typed fields. This is deliberately a subset of
+/// field metadata: expression, lineage and arbitrary nested edits remain raw.
+pub const FIELD_MODIFICATION_KEYS: &[&str] = &[
+    "name",
+    "dataType",
+    "length",
+    "decimal",
+    "isDimension",
+    "hidden",
+    "aggType",
+];
+
+pub const FIELD_AGGREGATION_TYPES: &[&str] = &[
+    "SUM",
+    "COUNT",
+    "DISTINCTCOUNT",
+    "AVG",
+    "MAX",
+    "MIN",
+    "FIRST_VALUE",
+    "LAST_VALUE",
 ];
 
 pub fn field_key_allowed(k: &str) -> bool {

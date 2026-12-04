@@ -68,14 +68,41 @@ fn field_ref_schema() -> Value {
 // $defs
 // ---------------------------------------------------------------------------
 
-/// Field object: the supported loader/designer scalar keys, closed.
+fn field_property_schema(key: &str) -> Value {
+    match key {
+        "isDimension" | "extractable" | "hidden" | "isPrimaryKey" => bool_s(),
+        "length" | "decimal" => int_s(),
+        _ => str_s(),
+    }
+}
+
+/// Local designer edits are a closed, non-recursive subset of field metadata.
+fn field_modifications_def() -> Value {
+    obj(
+        Value::Object(
+            FIELD_MODIFICATION_KEYS
+                .iter()
+                .map(|key| {
+                    let schema = match *key {
+                        "name" | "dataType" => json!({"type":"string","minLength":1}),
+                        "aggType" => json!({"enum":FIELD_AGGREGATION_TYPES}),
+                        _ => field_property_schema(key),
+                    };
+                    ((*key).into(), schema)
+                })
+                .collect(),
+        ),
+        &[],
+    )
+}
+
+/// Field object: the supported loader/designer keys, closed.
 fn field_def() -> Value {
     let mut fp = Map::new();
     for k in FIELD_KEYS {
         let v = match *k {
-            "isDimension" | "extractable" | "hidden" | "isPrimaryKey" => bool_s(),
-            "length" | "decimal" => int_s(),
-            _ => str_s(),
+            "modifiedInfo" => field_modifications_def(),
+            _ => field_property_schema(k),
         };
         fp.insert((*k).to_string(), v);
     }
@@ -89,9 +116,8 @@ fn join_field_def() -> Value {
     let mut fp = Map::new();
     for k in FIELD_KEYS {
         let v = match *k {
-            "isDimension" | "extractable" | "hidden" | "isPrimaryKey" => bool_s(),
-            "length" | "decimal" => int_s(),
-            _ => str_s(),
+            "modifiedInfo" => field_modifications_def(),
+            _ => field_property_schema(k),
         };
         fp.insert((*k).to_string(), v);
     }
@@ -116,12 +142,15 @@ fn col_to_row_cell_def() -> Value {
 fn step_payload_defs() -> Value {
     let mut d = Map::new();
 
-    // addField = field object + required exp (name/dataType/isDimension are
-    // already required by the field def).
-    d.insert(
-        "addField".into(),
-        json!({"allOf": [{"$ref": "#/$defs/field"}, {"required": ["exp"]}]}),
-    );
+    // AddField keeps its scalar payload contract. Node-local designer edits
+    // are not step payloads and must not be advertised via the field $ref.
+    let mut add_field = field_def();
+    add_field["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("modifiedInfo");
+    add_field["required"] = json!(["name", "dataType", "isDimension", "exp"]);
+    d.insert("addField".into(), add_field);
 
     // split
     d.insert(

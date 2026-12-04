@@ -65,28 +65,30 @@ def aggregate(table, node, parent):
                 and field.get("invalid") is not True for field in fields),
             "hidden or invalid Agg fixture fields are unsupported")
     require(all("exp" not in field for field in fields), "expression Agg fields are unsupported")
-    projected = {name(field.get("name")): field for field in fields}
+    projected = {name(field.get("name")).upper(): field for field in fields}
     require(len(projected) == len(fields), "duplicate Agg fixture names")
-    if not any(group in projected for group in groups):
+    group_keys = [name(group).upper() for group in groups]
+    require(len(set(group_keys)) == len(group_keys), "duplicate aggregate group reference")
+    if not any(group in projected for group in group_keys):
         # The existing bounded implementation checks the actual constant-marker
         # producer. A missing projected group must never silently become global.
         require(all(field.get("aggType") == "COUNT" for field in fields),
                 "only global COUNT is supported by these fixtures")
         return global_aggregate(table, node, parent)
-    require(len(set(groups)) == len(groups) and all(group in projected for group in groups),
+    require(all(group in projected for group in group_keys),
             "ambiguous or partly unprojected grouping")
     group_indices = []
-    for group in groups:
+    for group in group_keys:
         field = projected[group]
         require("aggType" not in field and "exp" not in field,
                 "group fixture requires a direct unaggregated field")
         group_indices.append(position(table, field.get("inputField")))
     operations = []
     for field in fields:
-        column = name(field.get("name"))
+        column = name(field.get("name")).upper()
         index = position(table, field.get("inputField"))
-        if column in groups:
-            operations.append(("group", groups.index(column)))
+        if column in group_keys:
+            operations.append(("group", group_keys.index(column)))
         else:
             function = field.get("aggType")
             require(function in ("COUNT", "MAX", "SUM"), "unsupported aggregate function")

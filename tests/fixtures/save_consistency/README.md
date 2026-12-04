@@ -19,13 +19,15 @@ TBLGEN="$PWD/target/debug/tblgen" python3 -B scripts/test_save_consistency.py -v
 | 文件 | 目的 | 独立验收 |
 | --- | --- | --- |
 | `cf01_count_character.author.json` | 字符键分组 COUNT 正例 | `mixed` 中 `alpha` 与空字符串各计一次，NULL 不计；全 NULL 组计 0；NULL 分组键保留 |
-| `cf01_count_global.author.json` | 字符键全局 COUNT 正例 | 六行输入的三个非 NULL 值得到整数 3；空输入仍有一行整数 0 |
+| `cf01_count_global.author.json` | 字符键全局 COUNT 的离线语义对照及保存风险 | 六行输入的三个非 NULL 值得到整数 3；空输入仍有一行整数 0；精确要求未投影分组告警，源码刷新会补入可见 marker，不能标记保存稳定 |
 | `cf01_count_left_join.author.json` | 外连接后的字符键 COUNT 正例 | 多条匹配、匹配 NULL、无匹配及 NULL 连接键；四个左侧组都保留，计数为 2、0、0、0 |
 | `cf01_bad_count_type.spec.json` | 手写的错误声明变体 | 仅凭数值仍得到正确计数，但 COUNT 声明为 C，必须触发特定类型告警并被独立 I 元数据断言拒绝 |
 | `cf02_independent_operands.spec.json` | 独立复制操作数安全对照 | `[amount]` 分别复制到 `max_operand` / `sum_operand`，同组 2、3 得到按序三列 `groupkey, maximum, total`，值为 `g, 3, 5` |
 | `cf02_shared_operand.spec.json` | 同源 MAX / SUM 风险形状 | 两个字段直接读取 `amount`，必须有特定共享操作数告警；数学期望仍为三列 `g, 3, 5`，不能把缺列当成合理结果 |
 
 CF-01 的作者输出、Agg 主字段及已存在的各层镜像必须声明 `dataType: I`、长度整数 19、小数位整数 0，角色为度量。布尔 `false` 不得因 Python 的 `False == 0` 被接受为数值小数位。这是该夹具的明确合同；通用 checker 对既有 wire 的警告边界并不等同于完整的保存类型证明。
+
+有分组作者产物还保存完整七项 `modifiedInfo`、规范化直接分组引用，并在复制操作数之后删除无关原字段。固定源码已核对字符 COUNT、数值 COUNT、数值 COUNT＋SUM 的完整单 Agg 两轮字段合同；这份源码方法证据独立于本离线行值 oracle。实际保存请求、整图刷新和数据库阶段仍需单独记录，详见 [源码核验与剩余边界](../../../docs/save-consistency.md)。
 
 CF-02 没有扩展作者语言的聚合函数集合；MAX 由已有 typed spec 路径生成。独立复制操作数是已知控制形状，本夹具不声称已在当前线上构建验证保存或执行行为。
 

@@ -126,7 +126,8 @@ def select(table, steps):
     return table
 
 
-def aggregate(table, node, parent):
+def global_marker(node, parent):
+    """Resolve the explicit marker reference without inferring global intent."""
     fields = node.get("fields")
     require(isinstance(fields, list) and bool(fields), "Agg needs output fields")
     # The generated global fixture uses a single non-projected constant marker
@@ -139,20 +140,47 @@ def aggregate(table, node, parent):
             "only a single global aggregate marker is supported")
     marker = name(groups[0])
     output_names = {name(f.get("name")).upper() for f in fields}
+    require(len(output_names) == len(fields), "duplicate aggregate output names")
     require(marker.upper() not in output_names, "grouped aggregate is unsupported")
     steps = parent.get("steps")
     require(parent.get("type") == "Select" and isinstance(steps, list) and bool(steps),
             "global aggregate needs its marker-producing Select")
-    last = steps[-1]
-    created = last.get("addField", {})
-    require(last.get("type") == "AddField" and last.get("fields") == [marker]
-            and isinstance(created, dict) and created.get("name") == marker
+    # The author may prune original inputs immediately after creating the
+    # marker. Only that one explicit cleanup may follow the proven producer.
+    producer = steps[-1]
+    removed = set()
+    if producer.get("type") == "RemoveField":
+        cleanup = producer.get("fields")
+        require(set(producer) == {"type", "fields"} and isinstance(cleanup, list) and bool(cleanup),
+                "unsupported global aggregate cleanup")
+        removed = {name(column).upper() for column in cleanup}
+        protected = {marker.upper(), *(name(f.get("inputField")).upper() for f in fields)}
+        require(len(removed) == len(cleanup) and removed.isdisjoint(protected),
+                "global cleanup must retain its marker and aggregate operands")
+        require(len(steps) >= 2, "global aggregate is missing its marker producer")
+        producer = steps[-2]
+    created = producer.get("addField", {})
+    require(isinstance(created, dict), "unsupported global aggregate marker")
+    created_name = name(created.get("name"))
+    require(producer.get("type") == "AddField" and producer.get("fields") == [created_name]
+            and created_name.upper() == marker.upper()
             and created.get("dataType") == "I" and created.get("isDimension") is True
             and created.get("exp") == "1", "unsupported global aggregate marker")
-    declarations = [f for f in parent["fields"] if f.get("name") == marker]
+    parent_fields = parent.get("fields")
+    require(isinstance(parent_fields, list) and all(isinstance(f, dict) for f in parent_fields),
+            "global aggregate needs declared marker fields")
+    require(removed.isdisjoint(name(f.get("name")).upper() for f in parent_fields),
+            "global cleanup fields must be absent from the saved projection")
+    declarations = [f for f in parent_fields if name(f.get("name")).upper() == marker.upper()]
     require(len(declarations) == 1
-            and (declarations[0].get("inputField") or marker) == marker,
+            and name(declarations[0].get("inputField") or declarations[0]["name"]).upper() == marker.upper(),
             "global aggregate marker must retain its own input binding")
+    return marker
+
+
+def aggregate(table, node, parent):
+    marker = global_marker(node, parent)
+    fields = node["fields"]
     marker_index = position(table, marker)
     require(all(type(r[marker_index]) is int and r[marker_index] == 1 for r in table.rows),
             "global aggregate marker must remain the constant integer 1")

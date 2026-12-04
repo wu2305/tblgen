@@ -15,7 +15,7 @@ import tempfile
 import unittest
 
 from author_output_refresh_oracle import (
-    RefreshMismatch, Table, UnsupportedRefresh, check_output, refresh,
+    RefreshMismatch, Table, UnsupportedRefresh, check_output, global_marker, refresh,
 )
 from author_test_support import ROOT, decode_json, encode_json, report_compiler, resolve_binary
 
@@ -156,24 +156,62 @@ class OutputRefresh(unittest.TestCase):
 
     def test_grouped_aggregate_mutations_are_rejected(self):
         wire = next(w for name, w, _, _ in self.compiled if name == "aggregate_subset")
-        for mutation in ("ordinary_input", "multiple_groups", "nonconstant_marker", "missing_marker"):
+        for mutation in ("ordinary_input", "multiple_groups", "nonconstant_marker", "missing_marker",
+                         "ambiguous_marker"):
             with self.subTest(mutation=mutation):
                 mutant = copy.deepcopy(wire)
                 nodes = mutant["dataFlow"]["nodes"]
                 agg = next(n for n in nodes.values() if n["type"] == "Agg")
                 parent = nodes[agg["inputNodes"][0]]
+                producer, = [s for s in parent["steps"] if s.get("addField", {}).get("name", "").upper()
+                             == agg["groupFields"][0].upper()]
                 if mutation == "ordinary_input":
                     agg["groupFields"] = ["amount"]
                 elif mutation == "multiple_groups":
                     agg["groupFields"].append("helper")
                 elif mutation == "nonconstant_marker":
-                    parent["steps"][-1]["addField"]["exp"] = "[helper]"
+                    producer["addField"]["exp"] = "[helper]"
+                elif mutation == "missing_marker":
+                    parent["steps"].remove(producer)
                 else:
-                    parent["steps"].pop()
+                    marker = agg["groupFields"][0]
+                    original, = [f for f in parent["fields"] if f["name"].upper() == marker.upper()]
+                    parent["fields"].append({**original, "name": original["name"].swapcase()})
                 # Unsupported grouping is not evidence of a contract mismatch;
                 # it must fail closed instead of being run as a global SUM.
                 with self.assertRaises(UnsupportedRefresh):
                     refresh(mutant, {"rows": SOURCE})
+
+    def test_global_marker_reference_case_does_not_change_its_identity(self):
+        _, wire, contract, expected = next(c for c in self.compiled if c[0] == "aggregate_subset")
+        for case in (str.lower, str.upper):
+            mutant = copy.deepcopy(wire)
+            agg = next(n for n in mutant["dataFlow"]["nodes"].values() if n["type"] == "Agg")
+            agg["groupFields"] = [case(agg["groupFields"][0])]
+            check_output(refresh(mutant, {"rows": SOURCE}), contract, expected)
+
+    def test_global_marker_allows_only_one_explicit_safe_cleanup(self):
+        wire = next(w for name, w, _, _ in self.compiled if name == "aggregate_subset")
+        nodes = wire["dataFlow"]["nodes"]
+        agg = next(n for n in nodes.values() if n["type"] == "Agg")
+        parent = nodes[agg["inputNodes"][0]]
+        self.assertEqual(parent["steps"][-1]["type"], "RemoveField")
+        self.assertEqual(global_marker(agg, parent), agg["groupFields"][0])
+        for mutation in ("marker", "operand", "duplicate", "extra_remove", "extra_filter"):
+            candidate = copy.deepcopy(parent)
+            cleanup = candidate["steps"][-1]
+            if mutation == "marker":
+                cleanup["fields"].append(agg["groupFields"][0].swapcase())
+            elif mutation == "operand":
+                cleanup["fields"].append(agg["fields"][0]["inputField"])
+            elif mutation == "duplicate":
+                cleanup["fields"].append(cleanup["fields"][0].swapcase())
+            elif mutation == "extra_remove":
+                candidate["steps"].append(copy.deepcopy(cleanup))
+            else:
+                candidate["steps"].append({"type": "Filter", "filter": "1=1", "fields": []})
+            with self.subTest(mutation=mutation), self.assertRaises(UnsupportedRefresh):
+                global_marker(agg, candidate)
 
     def test_saved_visibility_and_exact_output_types(self):
         for flags, columns in (

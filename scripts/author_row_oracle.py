@@ -10,6 +10,8 @@ import math
 from pathlib import Path
 import sqlite3
 
+from author_output_refresh_oracle import UnsupportedRefresh, global_marker
+
 
 def ident(name):
     # Backticks are always identifiers in SQLite, unlike double quotes which
@@ -108,6 +110,36 @@ class WireRows:
     def project(self, table, fields):
         return self.materialize("SELECT " + ", ".join(fields) + " FROM " + ident(table))
 
+    def resolve(self, table, reference):
+        assert isinstance(reference, str) and reference.strip(), "expected a column reference"
+        matches = [n for n in self.columns(table) if n.upper() == reference.upper()]
+        assert len(matches) == 1, f"unknown or ambiguous column {reference!r}"
+        return matches[0]
+
+    def aggregate_groups(self, table, node, parent):
+        fields = node["fields"]
+        projected = {f["name"].upper(): f for f in fields}
+        assert len(projected) == len(fields), "duplicate aggregate output names"
+        groups = node.get("groupFields")
+        assert isinstance(groups, list) and groups, "aggregate needs explicit grouping or marker"
+        assert all(isinstance(group, str) and group.strip() for group in groups)
+        group_keys = [group.upper() for group in groups]
+        assert len(set(group_keys)) == len(group_keys), "duplicate aggregate group reference"
+        if not any(group in projected for group in group_keys):
+            try:
+                marker = global_marker(node, parent)
+            except UnsupportedRefresh as error:
+                raise AssertionError(str(error)) from error
+            marker = self.resolve(table, marker)
+            assert all(type(value) is int and value == 1 for value, in self.conn.execute(
+                f"SELECT {ident(marker)} FROM {ident(table)}"
+            )), "global aggregate marker must remain the constant integer 1"
+            return []
+        assert all(group in projected for group in group_keys), "partly unprojected grouping"
+        assert all("aggType" not in projected[group] and "exp" not in projected[group]
+                   for group in group_keys), "only direct grouping fields are supported"
+        return [self.resolve(table, projected[group]["inputField"]) for group in group_keys]
+
     def build(self, key="default"):
         if key in self.tables:
             return self.tables[key]
@@ -205,14 +237,15 @@ class WireRows:
                     arms.append(f"SELECT {', '.join(selected)} FROM {ident(table)}")
                 table = self.materialize(" UNION ALL ".join(arms), parameters)
             elif kind in ("Output", "Agg"):
+                groups = self.aggregate_groups(table, node, self.nodes[parent]) if kind == "Agg" else []
                 selected = []
                 for f in fields:
-                    value = ident(f["inputField"])
+                    source = self.resolve(table, f["inputField"]) if kind == "Agg" else f["inputField"]
+                    value = ident(source)
                     if kind == "Agg" and "aggType" in f:
                         assert f["aggType"] in ("SUM", "COUNT")
                         value = f"{f['aggType']}({value})"
                     selected.append(f"{value} AS {ident(f['name'])}")
-                groups = [n for n in node.get("groupFields", []) if any(f["name"] == n for f in fields)]
                 suffix = " GROUP BY " + ", ".join(map(ident, groups)) if groups else ""
                 table = self.materialize(f"SELECT {', '.join(selected)} FROM {ident(table)}{suffix}")
             else:

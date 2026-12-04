@@ -412,8 +412,59 @@ fn select_exclude_filter_and_aggregate_respect_stage_scopes() {
     d["output"].as_array_mut().unwrap().pop();
     assert_eq!(
         compile(&d, &snapshot()).unwrap().wire["dataFlow"]["nodes"]["s4"]["groupFields"],
-        json!(["author_s3_global"])
+        json!(["AUTHOR_S3_GLOBAL"])
     );
+}
+
+#[test]
+fn aggregate_preserves_designer_intent_for_character_count_and_integer_sum() {
+    let mut sources = snapshot();
+    sources.sources.get_mut("orders").unwrap().fields = vec![
+        json!({"name":"groupKey","dbfield":"g","dataType":"C","length":16,"isDimension":true}),
+        json!({"name":"textKey","dbfield":"k","dataType":"C","length":32,"isDimension":true}),
+        json!({"name":"units","dbfield":"u","dataType":"I","length":10,"decimal":0,"isDimension":false}),
+    ];
+    let document = json!({"authorVersion":1,"sources":{"orders":"orders.tbl"},"from":"orders",
+    "steps":[{"op":"aggregate","groupBy":["groupKey"],"metrics":[
+        {"fn":"COUNT","column":"textKey","name":"CountKeys","dbfield":"count_keys"},
+        {"fn":"SUM","column":"units","name":"SumUnits","dbfield":"sum_units"}
+    ]}],
+    "output":[
+        {"name":"groupKey","dbfield":"g","dataType":"C","length":16,"isDimension":true},
+        {"name":"CountKeys","dbfield":"count_keys","dataType":"I","length":19,"decimal":0,"isDimension":false},
+        {"name":"SumUnits","dbfield":"sum_units","dataType":"N","length":19,"decimal":0,"isDimension":false}
+    ]});
+    let compiled = compile(&document, &sources).unwrap();
+    let predecessor = &compiled.wire["dataFlow"]["nodes"]["s1"];
+    assert_eq!(predecessor["steps"][2]["type"], "RemoveField");
+    assert_eq!(
+        predecessor["steps"][2]["fields"],
+        json!(["textKey", "units"])
+    );
+    assert_eq!(
+        predecessor["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["groupKey", "author_s1_operand0", "author_s1_operand1"]
+    );
+    let aggregate = &compiled.wire["dataFlow"]["nodes"]["s2"];
+    assert_eq!(aggregate["groupFields"], json!(["GROUPKEY"]));
+    assert_eq!(aggregate["fields"][0]["name"], "groupKey");
+    for (index, name, function, data_type) in
+        [(1, "CountKeys", "COUNT", "I"), (2, "SumUnits", "SUM", "N")]
+    {
+        let intent = json!({"name":name,"aggType":function,"hidden":false,
+            "dataType":data_type,"length":19,"decimal":0,"isDimension":false});
+        assert_eq!(aggregate["fields"][index]["modifiedInfo"], intent);
+        assert_eq!(aggregate["measures"][index - 1]["modifiedInfo"], intent);
+        assert_eq!(aggregate["fields"][index]["hidden"], false);
+        assert!(compiled.wire["measures"][index - 1]
+            .get("modifiedInfo")
+            .is_none());
+    }
 }
 
 #[test]

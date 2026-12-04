@@ -116,7 +116,7 @@ TBLGEN="$PWD/target/release/tblgen" .ci-venv/bin/python scripts/check_author.py
 
 ## 工程进度
 
-- **保存与执行一致性**：[Issue #54 首批验收](docs/save-consistency.md)提供 CF-01/CF-02 合成坏／好模型、独立预期、完整快照差分及原始返回比较。当前交付 M0 离线回放和 M1 的局部风险诊断；设计器连续保存、同版本 PostgreSQL 和物理提取仍待独立实测。
+- **保存与执行一致性**：[Issue #54 验收与源码核验](docs/save-consistency.md)提供 CF-01/CF-02 合成正反例、独立预期、完整快照差分及原始返回比较。固定源码已复现聚合输入消费和 COUNT 类型变化，作者生成器补齐分组聚合的字段修改意图与前序投影；三份实际产物通过单 Agg 两轮源码刷新。全局分组标记仍有已知刷新风险；实际连续保存、完整 PostgreSQL 引擎返回和物理提取仍待验证。
 - **酒店加工工作流**：[验证记录](docs/hotel-workflow-validation.md)包含 11 个存量模型的反解往返、占位脚本告警和小模型独立重建试验，明确区分离线证据与尚未验证的引擎行为。
 - **DataFlow 修复与回归**：typed `gen` 在返回前校验生成的 wire；原实验中的 8 个 AddField 操作数错误和 10 个 Union 映射错误均已有回归覆盖。参见 [测试样本来源](tests/fixtures/PROVENANCE.md)。
 - **性能与校验覆盖**：[基准记录](benches/README.md)与[功能消融](benches/check-ablation.md)区分了算法提速和跳过检查的代价，附原始配对计时和复跑方法。

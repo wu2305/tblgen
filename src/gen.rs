@@ -919,11 +919,60 @@ fn validate_field(f: &Value, path: &str, partial: bool, diags: &mut Vec<Diag>) {
     validate_field_scalars(f, path, diags);
 }
 
-/// Scalar typing for every allowed FIELD_KEYS member: name/dataType and the
-/// other string keys must be strings; isDimension/extractable/hidden
-/// booleans; length/decimal integers. Shared with the addField payload
-/// (which is field-shaped).
+/// Field metadata typing, shared with field-shaped AddField payloads.
 fn validate_field_scalars(f: &Value, path: &str, diags: &mut Vec<Diag>) {
+    validate_field_scalar_values(f, path, diags);
+    if let Some(modifications) = f.get("modifiedInfo") {
+        validate_field_modifications(modifications, &format!("{path}/modifiedInfo"), diags);
+    }
+}
+
+pub(crate) fn validate_field_modifications(
+    modifications: &Value,
+    path: &str,
+    diags: &mut Vec<Diag>,
+) {
+    let Some(object) = modifications.as_object() else {
+        diags.push(Diag::spec(
+            path,
+            "structure.field.type",
+            "field.modifiedInfo must be an object",
+        ));
+        return;
+    };
+    for key in object.keys() {
+        if !FIELD_MODIFICATION_KEYS.contains(&key.as_str()) {
+            diags.push(Diag::spec(
+                format!("{path}/{}", ptr_escape(key)),
+                "structure.field.key",
+                format!("unsupported modifiedInfo key {key:?}"),
+            ));
+        }
+    }
+    for key in ["name", "dataType"] {
+        if modifications.get(key).and_then(Value::as_str) == Some("") {
+            diags.push(Diag::spec(
+                format!("{path}/{key}"),
+                "field.required",
+                format!("modifiedInfo.{key}, when present, must be non-empty"),
+            ));
+        }
+    }
+    if let Some(aggregate) = modifications.get("aggType").and_then(Value::as_str) {
+        if !FIELD_AGGREGATION_TYPES.contains(&aggregate) {
+            diags.push(Diag::spec(
+                format!("{path}/aggType"),
+                "field.aggType.domain",
+                "modifiedInfo.aggType must be a supported uppercase aggregation name",
+            ));
+        }
+    }
+    // Do not recurse: nested modifiedInfo and arbitrary payloads are not
+    // supported local edits. Unknown keys above are rejected as-is.
+    validate_field_scalar_values(modifications, path, diags);
+}
+
+fn validate_field_scalar_values(f: &Value, path: &str, diags: &mut Vec<Diag>) {
     for k in [
         "name",
         "dataType",
@@ -3254,6 +3303,7 @@ fn clear_inherited_projection(field: &mut Map<String, Value>) {
     clear_field_lineage(field);
     field.remove("exp");
     field.remove("aggType");
+    field.remove("modifiedInfo");
 }
 
 /// Resolved and simulated fields share the same declaration overlay.
@@ -3659,7 +3709,7 @@ fn local_field_creator(pred: &NodeDesc, name: &str) -> bool {
     }
 }
 
-/// Identity projection for Output: strip exp/aggType/lineage, set
+/// Identity projection for Output: strip expression/aggregation/local edits and lineage, set
 /// inputField = predecessor name, original* = proven origin, never inputNode.
 fn clone_passthrough(f: &Value, pred: &NodeDesc) -> Value {
     let mut m = f.as_object().cloned().unwrap_or_default();
