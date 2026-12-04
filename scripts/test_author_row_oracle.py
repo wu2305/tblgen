@@ -135,5 +135,125 @@ class CompilerSelection(unittest.TestCase):
         self.assertEqual(command[4:], ["--manifest-path", str(ROOT / "Cargo.toml"), "--"])
 
 
+class AggregateGroupingRows(unittest.TestCase):
+    inputs = {"source": ([{"name": "straße"}, {"name": "amount"}],
+                         [{"straße": "g", "amount": 2}, {"straße": "g", "amount": 3}])}
+
+    def aggregate_wire(self, groups, global_count=False):
+        source_fields = [{"name": "straße"}, {"name": "amount"}]
+        fields = ([{"name": "total", "inputField": "amount", "aggType": "SUM"},
+                   {"name": "count", "inputField": "amount", "aggType": "COUNT"}]
+                  if global_count else
+                  [{"name": "straße", "inputField": "straße"},
+                   {"name": "total", "inputField": "amount", "aggType": "SUM"}])
+        nodes = {
+            "source": {"type": "ModelTable", "moduleTablePath": "source.tbl", "fields": source_fields},
+            "agg": {"type": "Agg", "inputNodes": ["source"], "fields": fields, "groupFields": groups},
+            "default": {"type": "Output", "inputNodes": ["agg"],
+                        "fields": [{"name": f["name"], "inputField": f["name"]} for f in fields]},
+        }
+        if global_count:
+            marker = {"name": "marker", "dataType": "I", "isDimension": True, "exp": "1"}
+            nodes["copies"] = {"type": "Select", "inputNodes": ["source"],
+                               "steps": [{"type": "AddField", "fields": ["marker"], "addField": marker}],
+                               "fields": [*source_fields, {"name": "marker", "inputField": "marker"}]}
+            nodes["agg"]["inputNodes"] = ["copies"]
+        return {"dataFlow": {"nodes": nodes}}
+
+    def computed_wire(self):
+        value = self.aggregate_wire(["CONTROL"], global_count=True)
+        nodes = value["dataFlow"]["nodes"]
+        operands = ["amount_sum", "amount_count"]
+        nodes["copies"]["steps"] = [add_step(operand, "[amount]") for operand in operands]
+        nodes["copies"]["steps"].append({"type": "RemoveField", "fields": ["straße", "amount"]})
+        nodes["copies"]["fields"] = [{"name": operand} for operand in operands]
+        control = {"name": "control", "dbfield": "control", "dataType": "I", "length": 19,
+                   "decimal": 0, "isDimension": True, "hidden": False,
+                   "exp": "MAX(1)", "isAggFun": True}
+        control["modifiedInfo"] = {key: control[key] for key in
+                                   ("name", "dataType", "length", "decimal", "isDimension", "hidden")}
+        for field, operand in zip(nodes["agg"]["fields"], operands):
+            field["inputField"] = operand
+        nodes["agg"]["fields"].insert(0, control)
+        nodes["cleanup"] = {"type": "Select", "inputNodes": ["agg"],
+                            "steps": [{"type": "RemoveField", "fields": ["control"]}],
+                            "fields": [{"name": "total"}, {"name": "count"}]}
+        nodes["default"]["inputNodes"] = ["cleanup"]
+        return value
+
+    def result(self, value, inputs=None):
+        oracle = WireRows(value, self.inputs if inputs is None else inputs)
+        try:
+            return oracle.result()
+        finally:
+            oracle.close()
+
+    def test_group_references_use_unicode_name_folding_and_preserve_output_names(self):
+        for reference in ("straße", "STRASSE"):
+            with self.subTest(reference=reference):
+                self.assertEqual(self.result(self.aggregate_wire([reference])),
+                                 (["straße", "total"], [("g", 5)]))
+
+    def test_unknown_duplicate_or_partly_unprojected_groups_are_rejected(self):
+        for groups in ([], ["missing"], ["STRASSE", "missing"], ["straße", "STRASSE"],
+                       ["[source].[straße]"]):
+            with self.subTest(groups=groups), self.assertRaises(AssertionError):
+                self.result(self.aggregate_wire(groups))
+        duplicate = self.aggregate_wire(["STRASSE"])
+        duplicate["dataFlow"]["nodes"]["agg"]["fields"][1]["name"] = "STRASSE"
+        with self.assertRaises(AssertionError):
+            self.result(duplicate)
+
+    def test_unprojected_group_requires_a_proven_constant_marker(self):
+        for marker in ("marker", "MARKER"):
+            self.assertEqual(self.result(self.aggregate_wire([marker], global_count=True)),
+                             (["total", "count"], [(5, 2)]))
+        cleanup = self.aggregate_wire(["MARKER"], global_count=True)
+        parent = cleanup["dataFlow"]["nodes"]["copies"]
+        parent["steps"].append({"type": "RemoveField", "fields": ["straße"]})
+        parent["fields"] = [f for f in parent["fields"] if f["name"] != "straße"]
+        self.assertEqual(self.result(cleanup), (["total", "count"], [(5, 2)]))
+        for groups in ([], ["missing"], ["MARKER", "missing"]):
+            with self.subTest(groups=groups), self.assertRaises(AssertionError):
+                self.result(self.aggregate_wire(groups, global_count=True))
+        mutant = self.aggregate_wire(["MARKER"], global_count=True)
+        mutant["dataFlow"]["nodes"]["copies"]["steps"][0]["addField"]["exp"] = "2"
+        with self.assertRaises(AssertionError):
+            self.result(mutant)
+
+    def test_computed_global_control_is_a_real_nullable_aggregate_column(self):
+        value = self.computed_wire()
+        self.assertEqual(self.result(value), (["total", "count"], [(5, 2)]))
+        fields, _ = self.inputs["source"]
+        empty = {"source": (fields, [])}
+        self.assertEqual(self.result(value, empty), (["total", "count"], [(None, 0)]))
+        exposed = copy.deepcopy(value)
+        exposed["dataFlow"]["nodes"]["default"]["inputNodes"] = ["agg"]
+        exposed["dataFlow"]["nodes"]["default"]["fields"].insert(
+            0, {"name": "control", "inputField": "control"})
+        self.assertEqual(self.result(exposed), (["control", "total", "count"], [(1, 5, 2)]))
+        self.assertEqual(self.result(exposed, empty),
+                         (["control", "total", "count"], [(None, None, 0)]))
+
+    def test_computed_global_control_cannot_be_assumed_or_implicitly_discarded(self):
+        for mutation in ("expression", "flag", "binding", "missing", "cleanup"):
+            with self.subTest(mutation=mutation):
+                mutant = self.computed_wire()
+                nodes = mutant["dataFlow"]["nodes"]
+                control = nodes["agg"]["fields"][0]
+                if mutation == "expression":
+                    control["exp"] = "1"
+                elif mutation == "flag":
+                    control["isAggFun"] = False
+                elif mutation == "binding":
+                    control["inputField"] = "amount_sum"
+                elif mutation == "missing":
+                    nodes["agg"]["fields"].remove(control)
+                else:
+                    nodes["cleanup"]["steps"] = []
+                with self.assertRaises(AssertionError):
+                    self.result(mutant)
+
+
 if __name__ == "__main__":
     unittest.main()

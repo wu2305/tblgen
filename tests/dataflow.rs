@@ -1624,25 +1624,34 @@ fn extract_dbfield_warns_on_top_fields() {
             {"key":"out","type":"Output","alias":"out","inputs":["src"]}
         ]
     });
-    let ds = validate_spec(&spec);
-    let w = ds.iter().find(|d| d.rule == "warn.extract.dbfield");
-    assert!(
-        w.is_some(),
-        "expected warn.extract.dbfield: {:?}",
-        rules(&ds)
-    );
-    assert!(
-        w.unwrap().path.contains("/nodes/"),
-        "warning routes to node fields: {}",
-        w.unwrap().path
-    );
-
-    // wire side fires on the same condition
-    let tbl = generate(&spec).unwrap();
-    let wd = check(&tbl);
-    assert!(wd
-        .iter()
-        .any(|d| d.rule == "warn.extract.dbfield" && d.path.starts_with("/dimensions")));
+    let warning_paths = |ds: Vec<Diag>| {
+        ds.into_iter()
+            .filter(|d| d.rule == "warn.extract.dbfield")
+            .map(|d| d.path)
+            .collect::<Vec<_>>()
+    };
+    for (dbfield, warn) in [
+        (None, true),
+        (Some("  "), true),
+        (Some("酒店"), true),
+        (Some("HOTEL_ID"), false),
+    ] {
+        let mut case = spec.clone();
+        if let Some(name) = dbfield {
+            case["nodes"][0]["fields"][0]["dbfield"] = json!(name);
+        }
+        let spec_paths = warning_paths(validate_spec(&case));
+        let wire_paths = warning_paths(check(&generate(&case).unwrap()));
+        if warn {
+            assert_eq!(spec_paths, ["/nodes/1/fields/0/dbfield"], "{dbfield:?}");
+            assert_eq!(wire_paths, ["/dimensions/0/dbfield"], "{dbfield:?}");
+        } else {
+            assert!(
+                spec_paths.is_empty() && wire_paths.is_empty(),
+                "{dbfield:?}"
+            );
+        }
+    }
 
     // extractDataEnabled=false -> no warning
     let mut spec2 = spec.clone();

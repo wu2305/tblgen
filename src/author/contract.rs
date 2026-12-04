@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::Map;
 use std::collections::HashSet;
 
 pub(super) const META: &[&str] = &[
@@ -191,6 +192,19 @@ pub(super) fn output(
         compatible(&col.field, f, &p)?;
         let mut out = f.clone();
         out.as_object_mut().unwrap().remove("source");
+        // Output refresh starts from its predecessor and reapplies this node's
+        // local edits. Pin the public contract here: a later physical copy may
+        // have a private name, and storage widening or role changes must also
+        // survive refresh. Never copy an upstream node's modifiedInfo.
+        let mut edits = Map::new();
+        for key in ["name", "dataType", "length", "decimal", "isDimension"] {
+            if let Some(value) = f.get(key) {
+                edits.insert(key.into(), value.clone());
+            }
+        }
+        out["hidden"] = json!(false);
+        edits.insert("hidden".into(), json!(false));
+        out["modifiedInfo"] = Value::Object(edits);
         out["inputField"] = json!(col.name());
         fields.push(out);
         bindings.push(json!({"name":name,"columnId":col.id}));

@@ -173,6 +173,14 @@ fn execute(nodes: &Value, key: &str, source: &Row, reshape: &[usize]) -> Row {
                         } else {
                             value(&row, f["inputField"].as_str().unwrap())
                         }
+                    } else if f.get("exp").is_some() {
+                        // This oracle has one input row. A local MAX(1)
+                        // control participates in reshape order, then must be
+                        // removed by an executable step like any other column.
+                        assert_eq!(f["exp"], "MAX(1)");
+                        assert_eq!(f["isAggFun"], true);
+                        assert!(f.get("inputField").is_none());
+                        json!(1)
                     } else {
                         let operand = value(&row, f["inputField"].as_str().unwrap());
                         match f["aggType"].as_str() {
@@ -329,7 +337,7 @@ fn aggregate_resets_prior_order_evidence() {
             &doc(steps.clone(), outputs),
             &["a", "b", "c"],
             &expected,
-            &permutations(&[0, 1]),
+            &permutations(&[0, 1, 2]),
         );
     }
 }

@@ -5,12 +5,13 @@
       docker:
         image: messense/cargo-zigbuild@sha256:3abe26afb5537ea225c223c6790c1bf056271ef51ea52d2c4e343c569c8f129a
       stages:
-        - name: Pinned toolchain and formatting
+        - name: Pinned toolchain, formatting and Clippy
           script: |
             set -eu
             rustup toolchain install 1.100.1 --profile minimal
-            rustup component add --toolchain 1.100.1 rustfmt
+            rustup component add --toolchain 1.100.1 rustfmt clippy
             cargo +1.100.1 fmt --all -- --check
+            cargo +1.100.1 clippy --locked --all-targets -- -D clippy::all
         - name: cargo test
           script: cargo +1.100.1 test --locked
         - name: Offline author gates
@@ -30,12 +31,13 @@
       docker:
         image: messense/cargo-zigbuild@sha256:3abe26afb5537ea225c223c6790c1bf056271ef51ea52d2c4e343c569c8f129a
       stages:
-        - name: Pinned toolchain and formatting
+        - name: Pinned toolchain, formatting and Clippy
           script: |
             set -eu
             rustup toolchain install 1.100.1 --profile minimal
-            rustup component add --toolchain 1.100.1 rustfmt
+            rustup component add --toolchain 1.100.1 rustfmt clippy
             cargo +1.100.1 fmt --all -- --check
+            cargo +1.100.1 clippy --locked --all-targets -- -D clippy::all
         - name: Check release version and test
           script: |
             set -eu

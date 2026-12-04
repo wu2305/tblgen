@@ -1,0 +1,8 @@
+{
+  "properties": {"extractDataEnabled": false},
+  "dimensions": [
+    {"name": "group_id", "dbfield": "group_id", "dataType": "I", "isDimension": true},
+    {"name": "character_key", "dbfield": "character_key", "dataType": "C", "length": 32, "isDimension": true}
+  ],
+  "measures": []
+}

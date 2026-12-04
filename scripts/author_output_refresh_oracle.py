@@ -7,7 +7,7 @@ The supported subset is deliberately narrow and does not model a live engine.
 
 from collections import Counter
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Context, Decimal, MAX_EMAX, MIN_EMIN, localcontext
 from pathlib import Path
 import re
 
@@ -25,6 +25,25 @@ class RefreshMismatch(AssertionError):
 def require(condition, reason):
     if not condition:
         raise UnsupportedRefresh(reason)
+
+
+def exact_sum(values):
+    """Sum finite JSON numbers without binary floats or Decimal context rounding."""
+    require(all(type(value) is int or isinstance(value, Decimal) for value in values),
+            "SUM fixture contains a non-exact numeric input")
+    if not values:
+        return None
+    if all(type(value) is int for value in values):
+        return sum(values)
+    decimals = [Decimal(value) for value in values]
+    require(all(value.is_finite() for value in decimals), "SUM fixture contains non-finite input")
+    whole = max(1, max(value.adjusted() + 1 for value in decimals))
+    fraction = max(0, -min(value.as_tuple().exponent for value in decimals))
+    # A caller may also narrow exponent limits or disable overflow traps.
+    # Start from an independent context rather than inheriting those settings.
+    with localcontext(Context(prec=whole + fraction + len(str(len(values))) + 1,
+                              Emin=MIN_EMIN, Emax=MAX_EMAX, clamp=0)):
+        return sum(decimals, Decimal(0))
 
 
 def name(value):
@@ -126,10 +145,54 @@ def select(table, steps):
     return table
 
 
-def aggregate(table, node, parent):
+def global_control(node):
+    """Validate the one bounded, locally computed global grouping control."""
+    fields, groups = node.get("fields"), node.get("groupFields")
+    require(isinstance(fields, list) and len(fields) >= 2
+            and all(isinstance(field, dict) for field in fields),
+            "computed global aggregate needs its control and metrics")
+    require(isinstance(groups, list) and len(groups) == 1,
+            "computed global aggregate needs one grouping control")
+    control = fields[0]
+    control_name = name(control.get("name"))
+    names = [name(field.get("name")).upper() for field in fields]
+    require(len(set(names)) == len(names), "duplicate aggregate output names")
+    require(name(groups[0]).upper() == control_name.upper(),
+            "computed global grouping must resolve to its first declared control")
+    require(control.get("exp") == "MAX(1)" and control.get("isAggFun") is True,
+            "unsupported computed global control expression or aggregate flag")
+    require(control.get("dbfield") == control_name and control.get("dataType") == "I"
+            and type(control.get("length")) is int and control["length"] == 19
+            and type(control.get("decimal")) is int and control["decimal"] == 0
+            and control.get("isDimension") is True and control.get("hidden") is False
+            and control.get("invalid") is not True,
+            "computed global control metadata must remain visible I(19,0)")
+    require(all(key not in control for key in
+                ("inputField", "inputNode", "originalField", "originalNode", "aggType")),
+            "computed global control must have no input binding or aggregation metadata")
+    expected = {"name": control_name, "dataType": "I", "length": 19, "decimal": 0,
+                "isDimension": True, "hidden": False}
+    edits = control.get("modifiedInfo")
+    require(isinstance(edits, dict) and set(edits) == set(expected)
+            and all(type(edits[key]) is type(value) and edits[key] == value
+                    for key, value in expected.items()),
+            "computed global control must retain its six explicit local edits")
+    metrics = fields[1:]
+    require(all(field.get("aggType") in ("SUM", "COUNT")
+                and "exp" not in field and "isAggFun" not in field
+                and field.get("hidden") is not True and field.get("invalid") is not True
+                for field in metrics), "only direct global SUM/COUNT metrics are supported")
+    operands = [name(field.get("inputField")).upper() for field in metrics]
+    require(len(set(operands)) == len(operands) and control_name.upper() not in operands,
+            "computed global metrics need independent input operands")
+    return control
+
+
+def global_marker(node, parent):
+    """Validate the legacy mathematical reference; this is not refresh evidence."""
     fields = node.get("fields")
     require(isinstance(fields, list) and bool(fields), "Agg needs output fields")
-    # The generated global fixture uses a single non-projected constant marker
+    # The legacy global fixture uses a single non-projected constant marker
     # to enable aggregate mode. Do not infer global semantics from an arbitrary
     # unprojected groupFields entry: require the proven marker-producing shape.
     require(all(isinstance(f, dict) and f.get("aggType") in ("SUM", "COUNT") for f in fields),
@@ -139,33 +202,70 @@ def aggregate(table, node, parent):
             "only a single global aggregate marker is supported")
     marker = name(groups[0])
     output_names = {name(f.get("name")).upper() for f in fields}
+    require(len(output_names) == len(fields), "duplicate aggregate output names")
     require(marker.upper() not in output_names, "grouped aggregate is unsupported")
     steps = parent.get("steps")
     require(parent.get("type") == "Select" and isinstance(steps, list) and bool(steps),
             "global aggregate needs its marker-producing Select")
-    last = steps[-1]
-    created = last.get("addField", {})
-    require(last.get("type") == "AddField" and last.get("fields") == [marker]
-            and isinstance(created, dict) and created.get("name") == marker
+    # The author may prune original inputs immediately after creating the
+    # marker. Only that one explicit cleanup may follow the proven producer.
+    producer = steps[-1]
+    removed = set()
+    if producer.get("type") == "RemoveField":
+        cleanup = producer.get("fields")
+        require(set(producer) == {"type", "fields"} and isinstance(cleanup, list) and bool(cleanup),
+                "unsupported global aggregate cleanup")
+        removed = {name(column).upper() for column in cleanup}
+        protected = {marker.upper(), *(name(f.get("inputField")).upper() for f in fields)}
+        require(len(removed) == len(cleanup) and removed.isdisjoint(protected),
+                "global cleanup must retain its marker and aggregate operands")
+        require(len(steps) >= 2, "global aggregate is missing its marker producer")
+        producer = steps[-2]
+    created = producer.get("addField", {})
+    require(isinstance(created, dict), "unsupported global aggregate marker")
+    created_name = name(created.get("name"))
+    require(producer.get("type") == "AddField" and producer.get("fields") == [created_name]
+            and created_name.upper() == marker.upper()
             and created.get("dataType") == "I" and created.get("isDimension") is True
             and created.get("exp") == "1", "unsupported global aggregate marker")
-    declarations = [f for f in parent["fields"] if f.get("name") == marker]
+    parent_fields = parent.get("fields")
+    require(isinstance(parent_fields, list) and all(isinstance(f, dict) for f in parent_fields),
+            "global aggregate needs declared marker fields")
+    require(removed.isdisjoint(name(f.get("name")).upper() for f in parent_fields),
+            "global cleanup fields must be absent from the saved projection")
+    declarations = [f for f in parent_fields if name(f.get("name")).upper() == marker.upper()]
     require(len(declarations) == 1
-            and (declarations[0].get("inputField") or marker) == marker,
+            and name(declarations[0].get("inputField") or declarations[0]["name"]).upper() == marker.upper(),
             "global aggregate marker must retain its own input binding")
-    marker_index = position(table, marker)
-    require(all(type(r[marker_index]) is int and r[marker_index] == 1 for r in table.rows),
-            "global aggregate marker must remain the constant integer 1")
-    row = []
-    for field in fields:
+    return marker
+
+
+def aggregate(table, node, parent):
+    fields = node["fields"]
+    groups = node.get("groupFields", [])
+    projected = {name(field.get("name")).upper() for field in fields}
+    if any(name(group).upper() in projected for group in groups):
+        global_control(node)
+        metrics = fields[1:]
+        require({column.upper() for column in table.columns}
+                == {name(field.get("inputField")).upper() for field in metrics},
+                "computed global predecessor must contain only metric operands")
+        row = [1 if table.rows else None]
+    else:
+        # Mathematical reference for the old shape only. refresh() rejects it:
+        # a designer would resurrect the upstream grouping marker.
+        marker = global_marker(node, parent)
+        marker_index = position(table, marker)
+        require(all(type(r[marker_index]) is int and r[marker_index] == 1 for r in table.rows),
+                "global aggregate marker must remain the constant integer 1")
+        metrics, row = fields, []
+    for field in metrics:
         index = position(table, field.get("inputField"))
         present = [r[index] for r in table.rows if r[index] is not None]
         if field["aggType"] == "COUNT":
             row.append(len(present))
         else:
-            require(all(type(v) is int or isinstance(v, Decimal) for v in present),
-                    "SUM needs exact numeric inputs")
-            row.append(sum(present) if present else None)
+            row.append(exact_sum(present))
     return Table(tuple(f["name"] for f in fields), (tuple(row),))
 
 
@@ -238,6 +338,7 @@ def refresh(wire, inputs):
             elif kind == "Output":
                 table = saved_overrides(table, node.get("fields"))
             elif kind == "Agg":
+                global_control(node)
                 table = aggregate(table, node, nodes[parents[0]])
             elif kind == "ColToRow":
                 table = unpivot(table, node)

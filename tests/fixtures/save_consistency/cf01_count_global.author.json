@@ -1,0 +1,14 @@
+{
+  "authorVersion": 1,
+  "sources": {"characters": "sources/characters.tbl"},
+  "from": "characters",
+  "properties": {"extractDataEnabled": false},
+  "steps": [
+    {"op": "aggregate", "groupBy": [], "metrics": [
+      {"fn": "COUNT", "column": "character_key", "name": "key_count", "dbfield": "key_count"}
+    ]}
+  ],
+  "output": [
+    {"name": "key_count", "dbfield": "key_count", "dataType": "I", "length": 19, "decimal": 0, "isDimension": false}
+  ]
+}

@@ -40,10 +40,8 @@ fn profile_start(profile: &Option<&mut GeneratedCompileProfile>) -> Option<Insta
 
 macro_rules! profile_stage {
     ($profile:ident, $field:ident, $start:expr) => {
-        if let Some(__start) = $start {
-            if let Some(__p) = $profile.as_mut().map(|__p| &mut **__p) {
-                __p.$field += __start.elapsed().as_nanos();
-            }
+        if let (Some(__start), Some(__p)) = ($start, $profile.as_mut()) {
+            __p.$field += __start.elapsed().as_nanos();
         }
     };
 }
@@ -142,21 +140,18 @@ fn compile_generated(
 ) -> Option<Value> {
     // one prepare pass shared by validation, build and wire-diag mapping
     let validate_start = profile_start(&profile);
-    let descs = validate_generated_inner(spec, diags, profile.as_mut().map(|p| &mut **p));
+    let descs = validate_generated_inner(spec, diags, profile.as_deref_mut());
     profile_stage!(profile, validate_ns, validate_start);
     if diags.iter().any(|d| !d.is_warning()) {
         return None;
     }
-    let (wire, descs) =
-        build_generated_collect_inner(spec, descs, diags, profile.as_mut().map(|p| &mut **p));
-    let Some(wire) = wire else {
-        return None;
-    };
+    let (wire, descs) = build_generated_collect_inner(spec, descs, diags, profile.as_deref_mut());
+    let wire = wire?;
     // wire invariants: pure check, no filesystem, no recursion into generate
     let check_start = profile_start(&profile);
     let wire_diags = crate::check::check(&wire);
     profile_stage!(profile, wire_check_ns, check_start);
-    if let Some(p) = profile.as_mut().map(|p| &mut **p) {
+    if let Some(p) = profile.as_mut() {
         p.wire_diagnostics = wire_diags.len();
     }
     if wire_diags.is_empty() {
@@ -179,7 +174,7 @@ fn compile_generated(
         mapped += 1;
     }
     profile_stage!(profile, diag_remap_ns, remap_start);
-    if let Some(p) = profile.as_mut().map(|p| &mut **p) {
+    if let Some(p) = profile {
         p.mapped_diagnostics = mapped;
     }
     if diags.iter().any(|d| !d.is_warning()) {
@@ -638,7 +633,7 @@ fn validate_generated_inner<'a>(
     // graph + semantic validation needs prepared descriptors
     let mut graph_diags = Vec::new();
     let prepare_start = profile_start(&profile);
-    let descs = prepare_nodes_inner(spec, &mut graph_diags, profile.as_mut().map(|p| &mut **p));
+    let descs = prepare_nodes_inner(spec, &mut graph_diags, profile.as_deref_mut());
     profile_stage!(profile, prepare_ns, prepare_start);
     diags.extend(graph_diags);
     let graph_start = profile_start(&profile);
@@ -694,6 +689,11 @@ fn validate_wire_hints(v: Option<&Value>, path: &str, ty: Option<&str>, diags: &
                                                         ) && (guard.is_i64() || guard.is_u64()))
                                                         || (ty.is_none()
                                                             && k == "inputField"
+                                                            && guard.is_string())
+                                                        || (matches!(
+                                                            ty,
+                                                            None | Some("Select" | "Output")
+                                                        ) && k == "aggType"
                                                             && guard.is_string())
                                                 })
                                         })
@@ -919,11 +919,60 @@ fn validate_field(f: &Value, path: &str, partial: bool, diags: &mut Vec<Diag>) {
     validate_field_scalars(f, path, diags);
 }
 
-/// Scalar typing for every allowed FIELD_KEYS member: name/dataType and the
-/// other string keys must be strings; isDimension/extractable/hidden
-/// booleans; length/decimal integers. Shared with the addField payload
-/// (which is field-shaped).
+/// Field metadata typing, shared with field-shaped AddField payloads.
 fn validate_field_scalars(f: &Value, path: &str, diags: &mut Vec<Diag>) {
+    validate_field_scalar_values(f, path, diags);
+    if let Some(modifications) = f.get("modifiedInfo") {
+        validate_field_modifications(modifications, &format!("{path}/modifiedInfo"), diags);
+    }
+}
+
+pub(crate) fn validate_field_modifications(
+    modifications: &Value,
+    path: &str,
+    diags: &mut Vec<Diag>,
+) {
+    let Some(object) = modifications.as_object() else {
+        diags.push(Diag::spec(
+            path,
+            "structure.field.type",
+            "field.modifiedInfo must be an object",
+        ));
+        return;
+    };
+    for key in object.keys() {
+        if !FIELD_MODIFICATION_KEYS.contains(&key.as_str()) {
+            diags.push(Diag::spec(
+                format!("{path}/{}", ptr_escape(key)),
+                "structure.field.key",
+                format!("unsupported modifiedInfo key {key:?}"),
+            ));
+        }
+    }
+    for key in ["name", "dataType"] {
+        if modifications.get(key).and_then(Value::as_str) == Some("") {
+            diags.push(Diag::spec(
+                format!("{path}/{key}"),
+                "field.required",
+                format!("modifiedInfo.{key}, when present, must be non-empty"),
+            ));
+        }
+    }
+    if let Some(aggregate) = modifications.get("aggType").and_then(Value::as_str) {
+        if !FIELD_AGGREGATION_TYPES.contains(&aggregate) {
+            diags.push(Diag::spec(
+                format!("{path}/aggType"),
+                "field.aggType.domain",
+                "modifiedInfo.aggType must be a supported uppercase aggregation name",
+            ));
+        }
+    }
+    // Do not recurse: nested modifiedInfo and arbitrary payloads are not
+    // supported local edits. Unknown keys above are rejected as-is.
+    validate_field_scalar_values(modifications, path, diags);
+}
+
+fn validate_field_scalar_values(f: &Value, path: &str, diags: &mut Vec<Diag>) {
     for k in [
         "name",
         "dataType",
@@ -949,7 +998,13 @@ fn validate_field_scalars(f: &Value, path: &str, diags: &mut Vec<Diag>) {
             }
         }
     }
-    for k in ["isDimension", "extractable", "hidden", "isPrimaryKey"] {
+    for k in [
+        "isDimension",
+        "extractable",
+        "hidden",
+        "isPrimaryKey",
+        "isAggFun",
+    ] {
         if let Some(v) = f.get(k) {
             if !v.is_boolean() {
                 diags.push(Diag::spec(
@@ -2354,24 +2409,15 @@ fn validate_graph_semantics(spec: &Value, descs: &[NodeDesc], diags: &mut Vec<Di
         }
 
         // fields requirement / derivability
-        let has_fields = sn.get("fields").is_some();
-        match ty {
-            "Select" | "Output" => {
-                if !has_fields {
-                    if ty == "Select" {
-                        check_select_derivable(sn, d.idx, diags);
-                    }
-                    // Output always derivable from its single input
-                }
-            }
-            _ => {
-                if !has_fields {
-                    diags.push(Diag::spec(
-                        format!("/nodes/{}/fields", d.idx),
-                        "field.required",
-                        format!("{} nodes require explicit fields (no shape inference for pivot/join/agg/source types)", ty),
-                    ));
-                }
+        if sn.get("fields").is_none() {
+            match ty {
+                "Select" => check_select_derivable(sn, d.idx, diags),
+                "Output" => {} // always derivable from its single input
+                _ => diags.push(Diag::spec(
+                    format!("/nodes/{}/fields", d.idx),
+                    "field.required",
+                    format!("{} nodes require explicit fields (no shape inference for pivot/join/agg/source types)", ty),
+                )),
             }
         }
 
@@ -2531,10 +2577,7 @@ fn field_names_of(fields: &Value) -> Vec<String> {
 /// shared `evolve_names`; `Err` means a step-time name collision (reported
 /// separately by the caller), `Ok(false)` means the shape is unprovable.
 fn step_evolve_names(names: &mut Vec<String>, step: &Value) -> bool {
-    match evolve_names(names, step) {
-        Ok(true) => true,
-        _ => false,
-    }
+    matches!(evolve_names(names, step), Ok(true))
 }
 
 /// Resolve a node's output field names when provable (explicit fields,
@@ -3147,7 +3190,7 @@ fn build_generated_collect_inner<'a>(
     let field_start = profile_start(&profile);
     let descs = compute_generated_fields(descs, diags);
     profile_stage!(profile, field_compute_ns, field_start);
-    if let Some(p) = profile.as_mut().map(|p| &mut **p) {
+    if let Some(p) = profile.as_mut() {
         p.nodes = descs.len();
         p.input_edges = descs.iter().map(|d| d.inputs.len()).sum();
         p.fields = descs
@@ -3250,10 +3293,14 @@ fn clear_field_lineage(field: &mut Map<String, Value>) {
 }
 
 /// Reset predecessor metadata that belongs to the upstream projection.
-fn clear_inherited_projection(field: &mut Map<String, Value>) {
+fn clear_inherited_projection(field: &mut Map<String, Value>, retain_agg_type: bool) {
     clear_field_lineage(field);
     field.remove("exp");
-    field.remove("aggType");
+    field.remove("isAggFun");
+    if !retain_agg_type {
+        field.remove("aggType");
+    }
+    field.remove("modifiedInfo");
 }
 
 /// Resolved and simulated fields share the same declaration overlay.
@@ -3289,10 +3336,11 @@ fn merge_declared(
     input_field: &str,
     input_node: Option<&str>,
     origin: Option<(String, String)>,
+    retain_agg_type: bool,
 ) -> Value {
     let mut m = pred_field.as_object().cloned().unwrap_or_default();
     m.remove("name");
-    clear_inherited_projection(&mut m);
+    clear_inherited_projection(&mut m, retain_agg_type);
     overlay_declared_metadata(&mut m, declared);
     if let Some(nm) = declared.get("name") {
         m.insert("name".into(), nm.clone());
@@ -3659,11 +3707,12 @@ fn local_field_creator(pred: &NodeDesc, name: &str) -> bool {
     }
 }
 
-/// Identity projection for Output: strip exp/aggType/lineage, set
-/// inputField = predecessor name, original* = proven origin, never inputNode.
+/// Identity projection for Select/Output: strip local expressions, edits and
+/// lineage, but retain aggType as designer refresh does for a direct input.
+/// Set inputField = predecessor name, original* = proven origin, never inputNode.
 fn clone_passthrough(f: &Value, pred: &NodeDesc) -> Value {
     let mut m = f.as_object().cloned().unwrap_or_default();
-    clear_inherited_projection(&mut m);
+    clear_inherited_projection(&mut m, true);
     let name = field_name(f, 0);
     m.insert("name".into(), Value::String(name.clone()));
     m.insert("inputField".into(), Value::String(name));
@@ -3734,6 +3783,7 @@ fn resolve_declared_fields(
                     &pname,
                     in_node,
                     field_origin(pf, pred, Some(alias)),
+                    d.ty.as_deref() == Some("Output"),
                 ));
             }
             _ => {
@@ -3882,6 +3932,62 @@ fn compute_join_fields(
     }
 }
 
+struct UnionMapRow {
+    key_pos: usize,
+    key_alias_key: String,
+    key_field: String,
+    key_field_key: String,
+    values: Vec<Option<String>>,
+}
+
+#[derive(Default)]
+struct UnionFallbackIndex {
+    by_value: HashMap<String, Vec<usize>>,
+    by_value_and_alias: HashMap<String, HashMap<String, Vec<usize>>>,
+}
+
+impl UnionFallbackIndex {
+    fn new(rows: &[UnionMapRow], alias_keys: &[String]) -> Self {
+        let mut index = Self::default();
+        for (row_idx, row) in rows.iter().enumerate() {
+            for (col, (value, alias_key)) in row.values.iter().zip(alias_keys).enumerate() {
+                if col == row.key_pos {
+                    continue;
+                }
+                let Some(value) = value.as_ref().filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let key = value.to_uppercase();
+                let any = index.by_value.entry(key.clone()).or_default();
+                let qualified = index
+                    .by_value_and_alias
+                    .entry(key)
+                    .or_default()
+                    .entry(alias_key.clone())
+                    .or_default();
+                // Multiple matching columns in a single row give one candidate.
+                for candidates in [any, qualified] {
+                    if candidates.last() != Some(&row_idx) {
+                        candidates.push(row_idx);
+                    }
+                }
+            }
+        }
+        index
+    }
+
+    fn matching_rows(&self, value_key: &str, alias_key: Option<&str>) -> &[usize] {
+        let candidates = match alias_key {
+            Some(alias) => self
+                .by_value_and_alias
+                .get(value_key)
+                .and_then(|m| m.get(alias)),
+            None => self.by_value.get(value_key),
+        };
+        candidates.map(Vec::as_slice).unwrap_or_default()
+    }
+}
+
 /// Union: declared fields resolve through `unionMapArray` rows exactly like
 /// `DwDataFlowNodeContributor_union#sortFields` — the map key is the first
 /// non-empty `values[i]` paired with input i's alias; the emitted
@@ -3930,14 +4036,7 @@ fn compute_union_fields(
 
     // canonical map keys: (input position of first non-empty value, alias,
     // field name) per visible row; duplicate keys are an error
-    struct URow {
-        key_pos: usize,
-        key_alias_key: String,
-        key_field: String,
-        key_field_key: String,
-        values: Vec<Option<String>>,
-    }
-    let mut rows: Vec<URow> = Vec::new();
+    let mut rows: Vec<UnionMapRow> = Vec::new();
     let mut key_seen: HashSet<(String, String)> = HashSet::new();
     if let Some(arr) = map {
         for (ri, item) in arr.iter().enumerate() {
@@ -3976,7 +4075,7 @@ fn compute_union_fields(
                     )),
                 );
             }
-            rows.push(URow {
+            rows.push(UnionMapRow {
                 key_pos: kpos,
                 key_alias_key,
                 key_field: kfield,
@@ -3995,10 +4094,7 @@ fn compute_union_fields(
     }
     // Secondary (renamed-value) indexes are built lazily on the first declared
     // field whose canonical key misses: most map rows resolve primarily.
-    let mut secondary_index: Option<(
-        HashMap<String, Vec<usize>>,
-        HashMap<String, HashMap<String, Vec<usize>>>,
-    )> = None;
+    let mut secondary_index = None;
 
     let declared = sn
         .get("fields")
@@ -4059,7 +4155,7 @@ fn compute_union_fields(
         let want_field_key = want_field.to_uppercase();
         let want_node_key = want_node.map(|s| s.to_uppercase());
         // primary: match the canonical key (field + optional alias)
-        let mut primary: Vec<&URow> = Vec::new();
+        let mut primary: Vec<&UnionMapRow> = Vec::new();
         if let Some(indices) = primary_by_field.get(want_field_key.as_str()) {
             for &ri in indices {
                 let r = &rows[ri];
@@ -4075,57 +4171,14 @@ fn compute_union_fields(
         // secondary: the field may be renamed — match any other populated
         // values[j] together with that input's alias
         if primary.is_empty() {
-            if secondary_index.is_none() {
-                let mut any: HashMap<String, Vec<usize>> = HashMap::new();
-                let mut by_alias: HashMap<String, HashMap<String, Vec<usize>>> = HashMap::new();
-                for (ri, r) in rows.iter().enumerate() {
-                    for (j, v) in r.values.iter().enumerate() {
-                        if j == r.key_pos || j >= lookup.alias_keys.len() {
-                            continue;
-                        }
-                        let Some(sv) = v.as_ref().filter(|s| !s.is_empty()) else {
-                            continue;
-                        };
-                        let value_key = sv.to_uppercase();
-                        let alias_key = lookup.alias_keys[j].clone();
-                        let any_vec = any.entry(value_key.clone()).or_default();
-                        if any_vec.last().copied() != Some(ri) {
-                            any_vec.push(ri);
-                        }
-                        let alias_vec = by_alias
-                            .entry(value_key)
-                            .or_default()
-                            .entry(alias_key)
-                            .or_default();
-                        if alias_vec.last().copied() != Some(ri) {
-                            alias_vec.push(ri);
-                        }
-                    }
-                }
-                secondary_index = Some((any, by_alias));
-            }
-            let (any, by_alias) = secondary_index.as_ref().unwrap();
-            let mut secondary: Vec<&URow> = Vec::new();
-            match want_node_key.as_deref() {
-                Some(wn) => {
-                    if let Some(indices) = by_alias
-                        .get(want_field_key.as_str())
-                        .and_then(|m| m.get(wn))
-                    {
-                        for &ri in indices {
-                            secondary.push(&rows[ri]);
-                        }
-                    }
-                }
-                None => {
-                    if let Some(indices) = any.get(want_field_key.as_str()) {
-                        for &ri in indices {
-                            secondary.push(&rows[ri]);
-                        }
-                    }
-                }
-            }
-            primary = secondary;
+            let index = secondary_index
+                .get_or_insert_with(|| UnionFallbackIndex::new(&rows, &lookup.alias_keys));
+            primary.extend(
+                index
+                    .matching_rows(&want_field_key, want_node_key.as_deref())
+                    .iter()
+                    .map(|&ri| &rows[ri]),
+            );
         }
         match primary.len() {
             1 => {
@@ -4172,6 +4225,7 @@ fn compute_union_fields(
                     r.key_field.as_str(),
                     Some(lookup.aliases[r.key_pos].as_str()),
                     origin,
+                    false,
                 ));
             }
             0 => {
@@ -5174,12 +5228,7 @@ fn extract_dbfield_diags(spec: &Value, descs: &[NodeDesc]) -> Vec<Diag> {
     if let Some(d) = descs.iter().find(|d| is_default_output(d)) {
         if let Some(fields) = &d.out_fields {
             for (fi, f) in fields.iter().enumerate() {
-                let ok = f
-                    .get("dbfield")
-                    .and_then(Value::as_str)
-                    .map(|s| !s.trim().is_empty() && s.chars().all(|c| c.is_ascii()))
-                    .unwrap_or(false);
-                if !ok {
+                if !has_ascii_dbfield(f) {
                     diags.push(Diag::spec(
                         format!("/nodes/{}/fields/{}/dbfield", d.idx, fi),
                         "warn.extract.dbfield",

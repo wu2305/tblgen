@@ -119,7 +119,7 @@ pub(super) fn check_lineage(diags: &mut Vec<Diag>, nodes: &serde_json::Map<Strin
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
                             .unwrap_or(*k);
-                        field_eq(alias, input_node) || field_eq(*k, input_node)
+                        field_eq(alias, input_node) || field_eq(k, input_node)
                     }) == Some(true)
                 }),
                 _ if inputs.len() == 1 => Some(inputs[0]),

@@ -1,0 +1,34 @@
+{
+  "provenance": "synthetic hand-written inputs and independent expected results; no platform save or engine observation",
+  "cf01_grouped": {
+    "inputs": {"characters": {"columns": ["groupkey", "character_key"], "rows": [["mixed", "alpha"], ["mixed", null], ["mixed", ""], ["null_only", null], [null, "nullable-group"], [null, null]]}},
+    "expected": {"columns": ["groupkey", "key_count"], "types": ["C", "I"], "rows": [["mixed", 2], ["null_only", 0], [null, 1]]}
+  },
+  "cf01_global": {
+    "inputs": {"characters": {"columns": ["groupkey", "character_key"], "rows": [["mixed", "alpha"], ["mixed", null], ["mixed", ""], ["null_only", null], [null, "nullable-group"], [null, null]]}},
+    "expected": {"columns": ["key_count"], "types": ["I"], "rows": [[3]]}
+  },
+  "cf01_empty_grouped": {
+    "inputs": {"characters": {"columns": ["groupkey", "character_key"], "rows": []}},
+    "expected": {"columns": ["groupkey", "key_count"], "types": ["C", "I"], "rows": []}
+  },
+  "cf01_empty_global": {
+    "inputs": {"characters": {"columns": ["groupkey", "character_key"], "rows": []}},
+    "expected": {"columns": ["key_count"], "types": ["I"], "rows": [[0]]}
+  },
+  "cf01_left_join": {
+    "inputs": {
+      "groups": {"columns": ["group_id", "groupkey"], "rows": [[10, "matched"], [20, "null_key"], [30, "unmatched"], [null, "null_join_key"]]},
+      "keys": {"columns": ["group_id", "character_key"], "rows": [[10, "alpha"], [10, ""], [10, null], [20, null], [null, "must-not-match"]]}
+    },
+    "expected": {"columns": ["groupkey", "key_count"], "types": ["C", "I"], "rows": [["matched", 2], ["null_key", 0], ["unmatched", 0], ["null_join_key", 0]]}
+  },
+  "cf02_two_three": {
+    "inputs": {"amounts": {"columns": ["groupkey", "amount"], "rows": [["g", 2], ["g", 3]]}},
+    "expected": {"columns": ["groupkey", "maximum", "total"], "types": ["C", "N", "N"], "rows": [["g", 3, 5]]}
+  },
+  "cf02_null_and_exact": {
+    "inputs": {"amounts": {"columns": ["groupkey", "amount"], "rows": [["all_null", null], ["all_null", null], ["mixed", 2], ["mixed", null], ["mixed", 3], ["exact", 100000000000000000000000000000.01], ["exact", 0.02], ["large_integer", 9007199254740993], ["large_integer", 2]]}},
+    "expected": {"columns": ["groupkey", "maximum", "total"], "types": ["C", "N", "N"], "rows": [["all_null", null, null], ["mixed", 3, 5], ["exact", 100000000000000000000000000000.01, 100000000000000000000000000000.03], ["large_integer", 9007199254740993, 9007199254740995]]}
+  }
+}

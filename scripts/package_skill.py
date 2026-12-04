@@ -10,10 +10,9 @@ DIST directory containing the three platform binaries built by CI:
      tblgen-<TAG>-macos-arm64
      tblgen-<TAG>-windows-amd64.exe
 
-Produces DIST/tblgen-skill-<TAG>.zip containing exactly:
-    tblgen/SKILL.md, tblgen/run.py, tblgen/release.json,
-    tblgen/examples/<name>.spec.json for each name in EXAMPLES
-in that fixed order, stored uncompressed with stable 1980-01-01 timestamps.
+Produces DIST/tblgen-skill-<TAG>.zip with the skill instructions, author and
+unpivot guides, launcher, release manifest and examples. Entries use a stable
+order, no compression and fixed 1980-01-01 timestamps.
 The manifest release.json pins the tag and the SHA-256 of each binary.
 Existing assets are never modified; the zip is created exclusively.
 """
@@ -75,18 +74,26 @@ def main(argv):
 
     skill_md = SKILL_DIR / 'SKILL.md'
     run_py = SKILL_DIR / 'run.py'
+    author_path = ROOT / 'docs' / 'author.md'
     examples = [ROOT / 'examples' / f'{n}.spec.json' for n in EXAMPLES]
     examples.extend(ROOT / 'examples' / name for name in
                     ('orders.author.json', 'trading.author.json', 'trading.relations.json'))
-    for p in (skill_md, run_py, *examples):
+    for p in (skill_md, run_py, author_path, *examples):
         if not p.is_file():
             print(f'missing skill file: {p}', file=sys.stderr)
             return 2
 
+    # author.md moves from docs/ to the bundle root. Link its repository-only
+    # verification reports to the tag used to produce this bundle.
+    author = author_path.read_text(encoding='utf-8')
+    for report in ('author-checkpoint-validation.md', 'save-consistency.md'):
+        url = f'https://cnb.cool/wu2305/tblgen/-/blob/{tag}/docs/{report}'
+        author = author.replace(f']({report})', f']({url})')
+
     out = dist / f'tblgen-skill-{tag}.zip'
     entries = [
         ('tblgen/SKILL.md', skill_md.read_bytes(), 0o644),
-        ('tblgen/author.md', (ROOT / 'docs' / 'author.md').read_bytes(), 0o644),
+        ('tblgen/author.md', author.encode('utf-8'), 0o644),
         ('tblgen/unpivot.md', (SKILL_DIR / 'unpivot.md').read_bytes(), 0o644),
         ('tblgen/run.py', run_py.read_bytes(), 0o755),
         ('tblgen/release.json', manifest, 0o644),

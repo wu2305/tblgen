@@ -64,6 +64,81 @@ fn script_spec() -> Value {
 }
 
 #[test]
+fn omitted_passthrough_aggregate_metadata_roundtrips_and_tracks_new_derivations() {
+    let mut input = script_spec();
+    node_mut(&mut input, "src")["fields"][1]["aggType"] = json!("SUM");
+    input["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, json!({"key":"pass","type":"Select","inputs":["src"]}));
+    node_mut(&mut input, "out")["inputs"] = json!(["pass"]);
+    let mut old_wire = generate(&input).unwrap();
+    for key in ["pass", "default"] {
+        omit_metadata(
+            &mut old_wire["dataFlow"]["nodes"][key],
+            &["fields", "measures"],
+            &["aggType"],
+        );
+    }
+    omit_metadata(&mut old_wire, &["measures"], &["aggType"]);
+    let (mut recovered, diagnostics) = decompile_with_diagnostics(&old_wire).unwrap();
+    generated(&recovered);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(generate(&recovered).unwrap(), old_wire);
+
+    // The hint retains only the old omission. A changed source aggregation
+    // must invalidate it at both direct projections and top-level mirrors.
+    node_mut(&mut recovered, "src")["fields"][1]["aggType"] = json!("MAX");
+    let changed = generate(&recovered).unwrap();
+    for key in ["pass", "default"] {
+        assert_eq!(field(&changed, key, "amount")["aggType"], "MAX");
+        assert_eq!(
+            changed["dataFlow"]["nodes"][key]["measures"][0]["aggType"],
+            "MAX"
+        );
+    }
+    assert_eq!(changed["measures"][0]["aggType"], "MAX");
+}
+
+#[test]
+fn aggregate_omission_guards_are_string_typed_and_limited_to_direct_projections() {
+    let schema = tblgen::schema::schema_document();
+    let nodes = schema["schema"]["oneOf"][0]["properties"]["nodes"]["items"]["oneOf"]
+        .as_array()
+        .unwrap();
+    for kind in ["Select", "Output", "Agg", "Script"] {
+        let node_schema = nodes
+            .iter()
+            .find(|n| n["properties"]["type"]["const"] == kind)
+            .unwrap();
+        let guard = &node_schema["properties"]["wire"]["properties"]["fieldOmissions"]
+            ["properties"]["fields"]["additionalProperties"]["properties"]["aggType"];
+        if matches!(kind, "Select" | "Output") {
+            assert_eq!(guard["type"], "string");
+        } else {
+            assert!(guard.is_null());
+        }
+    }
+    for (kind, value, valid) in [
+        ("Select", json!("SUM"), true),
+        ("Output", json!("SUM"), true),
+        ("Output", json!(false), false),
+        ("Output", json!(null), false),
+        ("Select", json!(19), false),
+        ("Agg", json!("SUM"), false),
+    ] {
+        let mut input = script_spec();
+        node_mut(&mut input, "out")["type"] = json!(kind);
+        node_mut(&mut input, "out")["wire"] =
+            json!({"fieldOmissions":{"fields":{"amount":{"aggType":value}}}});
+        let invalid_guard = validate_spec(&input)
+            .iter()
+            .any(|d| d.rule == "structure.wire");
+        assert_eq!(invalid_guard, !valid, "{kind}: {input}");
+    }
+}
+
+#[test]
 fn script_missing_mirrors_and_independent_origin_presence_remain_editable() {
     let mut wire = generate(&script_spec()).unwrap();
     for key in ["src", "default"] {

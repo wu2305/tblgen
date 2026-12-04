@@ -3,9 +3,9 @@
 //! Registries here are the single source of truth for both the JSON Schema
 //! output (`schema` command) and the validators (`check`/`gen`). Every typed
 //! object is closed; the only escape hatches are the explicit `raw` /
-//! `rawNode` / `rawStep` channels. Field objects carry only the small set of
-//! scalar keys proved to be consumed by the loaders — no arbitrary JSON
-//! payloads, no `children`/hierarchy trees.
+//! `rawNode` / `rawStep` channels. A typed field carries loader-consumed
+//! scalars and an optional `modifiedInfo` object for designer-local edits.
+//! Each supported edit has a scalar value.
 
 use serde_json::Value;
 
@@ -99,6 +99,14 @@ pub const SAVE_VERSION: &str = "4.19.0";
 /// (`ß` folds to `SS`), not ASCII-only case folding.
 pub(crate) fn field_eq(a: &str, b: &str) -> bool {
     a.to_uppercase() == b.to_uppercase()
+}
+
+/// Shared predicate for the spec and wire forms of `warn.extract.dbfield`.
+pub(crate) fn has_ascii_dbfield(field: &Value) -> bool {
+    field
+        .get("dbfield")
+        .and_then(Value::as_str)
+        .is_some_and(|name| !name.trim().is_empty() && name.is_ascii())
 }
 
 pub(crate) const NODE_INPUT_ARITY_RULE: &str = "err.dataflow.node.input";
@@ -410,13 +418,13 @@ pub(crate) fn step_requires_existing_fields(ty: &str, step: &Value) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Field objects — closed whitelist of proved scalar keys only.
+// Field objects — closed keys, including a bounded designer modification map.
 // ---------------------------------------------------------------------------
 
 /// Allowed keys on a spec field object. `name`, `dataType`, `isDimension` are
-/// required; everything else optional scalar. No arbitrary JSON payloads, no
-/// `children`/hierarchy containers — anything richer goes through `raw` at
-/// the node level (which decompile uses via `rawNode` when needed).
+/// required. `modifiedInfo` preserves explicit local field edits when the
+/// designer refreshes upstream metadata; its supported keys are also closed.
+/// Other containers use node-level `raw` / `rawNode`.
 pub const FIELD_KEYS: &[&str] = &[
     // required triple
     "name",
@@ -431,6 +439,7 @@ pub const FIELD_KEYS: &[&str] = &[
     "originalField",
     "originalNode",
     "exp",
+    "isAggFun",
     // loader-consumed scalars (DataFlowNodeImpl#loadField / DwTableLoader)
     "dateFormat",
     "dateKeyValueFormat",
@@ -440,6 +449,30 @@ pub const FIELD_KEYS: &[&str] = &[
     "extractable",
     "hidden",
     "isPrimaryKey",
+    "modifiedInfo",
+];
+
+/// Designer edits supported by typed fields. This is deliberately a subset of
+/// field metadata: expression, lineage and arbitrary nested edits remain raw.
+pub const FIELD_MODIFICATION_KEYS: &[&str] = &[
+    "name",
+    "dataType",
+    "length",
+    "decimal",
+    "isDimension",
+    "hidden",
+    "aggType",
+];
+
+pub const FIELD_AGGREGATION_TYPES: &[&str] = &[
+    "SUM",
+    "COUNT",
+    "DISTINCTCOUNT",
+    "AVG",
+    "MAX",
+    "MIN",
+    "FIRST_VALUE",
+    "LAST_VALUE",
 ];
 
 pub fn field_key_allowed(k: &str) -> bool {
@@ -679,7 +712,7 @@ pub fn step_uses_fields(ty: &str) -> bool {
 pub const STEP_PAYLOAD_KEYS: [(&str, &[&str]); 10] = [
     (
         "addField",
-        // field-shaped: reuse FIELD_KEYS (name/dataType/isDimension/exp/...)
+        // Field-shaped, but excludes projection-local expression/edit markers.
         &[
             "name",
             "dataType",

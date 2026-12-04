@@ -475,13 +475,12 @@ fn check_file_timed(path: &Path) -> (Result<CheckReport, (String, i32)>, FileMea
         meas.kind = "invalid";
         meas.errors = 1;
         meas.scope = "invalid".into();
-        let mut errors = Vec::new();
-        errors.push(Diag::wire(
+        let errors = vec![Diag::wire(
             String::new(),
             "structure.root",
             "",
             "document root must be a JSON object",
-        ));
+        )];
         return (
             Ok(CheckReport {
                 file,

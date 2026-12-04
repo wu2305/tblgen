@@ -2013,7 +2013,7 @@ fn check_select_steps(
             } else if step_obj
                 .get("fields")
                 .and_then(Value::as_array)
-                .map_or(true, |a| a.is_empty())
+                .is_none_or(Vec::is_empty)
             {
                 // every other step runs once per operand: none = a no-op
                 diags.push(warn(

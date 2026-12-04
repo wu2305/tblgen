@@ -1,0 +1,20 @@
+{
+  "authorVersion": 1,
+  "sources": {"groups": "sources/groups.tbl", "keys": "sources/keys.tbl"},
+  "from": "groups",
+  "properties": {"extractDataEnabled": false},
+  "catalog": {"relations": [
+    {"name": "keys", "from": "groups", "to": "keys", "joinType": "LeftJoin",
+     "keys": [{"left": "group_id", "right": "group_id"}]}
+  ]},
+  "steps": [
+    {"op": "relate", "path": ["keys"]},
+    {"op": "aggregate", "groupBy": [{"role": "groups", "name": "groupkey"}], "metrics": [
+      {"fn": "COUNT", "column": {"role": "keys", "name": "character_key"}, "name": "key_count", "dbfield": "key_count"}
+    ]}
+  ],
+  "output": [
+    {"name": "groupkey", "dbfield": "groupkey", "dataType": "C", "length": 16, "isDimension": true},
+    {"name": "key_count", "dbfield": "key_count", "dataType": "I", "length": 19, "decimal": 0, "isDimension": false}
+  ]
+}

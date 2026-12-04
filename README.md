@@ -39,6 +39,10 @@ tblgen check projects/P
 
 `author gen` 在最终输入仍有非契约列时生成末端筛选。已有 `.tbl` 的 `check` 按顶层维度/度量合同、可推导的 Select 步骤和左/全关联输入，使用 `warn.output.refresh.passthrough` 提示刷新 Output 时可能带入的额外字段。Output 的字段缓存缺失或过时时仍按顶层合同检查；遇到未知步骤或歧义绑定，只保留能够证明的字段信息。累计推导超过 65,536 个列名或 16 MiB 列名文本时，以 `warn.output.refresh.limit` 明确报告尚未验证。实机刷新和物理表结构需要独立验证。页面“原始字段”中的 `[节点].[字段]` 是血缘标签；不同度量可以显示同一标签，应按逻辑字段名和物理列名分别核对。
 
+Agg 的可见直接计数字段声明为已知非数值类型时，`check` 报告 `warn.agg.count.type`；已知单前序的输入被前一字段消费、后续聚合已无独立操作数时报告 `warn.agg.inputField.shared`。字符输入的 `COUNT` 合法；隐藏字段也可能先消费输入，不能只检查可见字段是否同名。空分组配置与未投影直接分组分别有 `warn.agg.groupby.empty` 和 `warn.agg.groupby.unprojected`。这些风险告警不改变成功退出码。
+
+`author` 的全局聚合继续写 `groupBy: []`。编译器自动生成原生 Agg 的局部聚合控制字段、独立操作数和清理 Select，并固化 Output 自己的名称、类型与角色合同；不用新增作者参数或手写 SQL、临时列及连线。固定源码方法已核验两轮字段刷新和有界查询编译，实际保存、完整引擎与物理提取仍需独立验收。证据及限制见[保存一致性验收](docs/save-consistency.md)。
+
 ### 多表、复合键与 Ods
 
 ```sh
@@ -91,10 +95,11 @@ Ods 的 `--source-*` 属于源 DbTable，`--table/--schema/--datasource` 属于�
 
 维护者可运行 `cargo test --locked` 和 `cargo build --release --locked --target <TARGET>`。交叉编译需要相应目标标准库和链接器；发布前在目标系统运行 `schema` 及 `gen → check` 冒烟测试。
 
-仓库通过 `rust-toolchain.toml` 固定 Rust 1.100.1 和 rustfmt。普通分支及发布标签都运行格式、Rust 和统一离线门禁；标签门禁直接测试待上传的 Linux 二进制。Linux/POSIX 上的本地复跑方式：
+仓库通过 `rust-toolchain.toml` 固定 Rust 1.100.1、rustfmt 和 Clippy。分支推送和发布标签都会检查格式，对所有 Cargo 目标执行 Clippy 默认 lint 组检查，并运行 Rust 测试和统一离线门禁。标签门禁直接测试待上传的 Linux 二进制。维护者可在 Linux/POSIX 上运行以下命令。
 
 ```sh
 cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D clippy::all
 cargo test --locked
 cargo build --release --locked
 python3 -m venv .ci-venv
@@ -102,7 +107,7 @@ python3 -m venv .ci-venv
 TBLGEN="$PWD/target/release/tblgen" .ci-venv/bin/python scripts/check_author.py
 ```
 
-统一入口要求显式 `TBLGEN` 并打印二进制 SHA；无效路径或 Python `-O` 直接失败。它运行九套离线检查，包括独立 JSON Schema 校验、逐步行值解释器、预览验收负控、输出刷新合同检查，以及必须先取得真实拒读证据的权限检查。刷新检查按显式步骤计算列集合和样本值，并验证删除末端 `RemoveField` 的变异模型会失败；Select/Output 的字段快照不充当隐式裁剪。无法建立权限条件时失败，不以跳过断言视为通过。这些检查使用合成数据，真实业务服务另行验收。
+统一入口要求显式 `TBLGEN` 并打印二进制 SHA；无效路径或 Python `-O` 直接失败。它运行十二套离线检查，包括独立 JSON Schema 校验、逐步行值解释器、预览验收负控、输出刷新合同检查、保存一致性夹具与证据比较、全局聚合及后续消费者检查，以及必须先取得真实拒读证据的权限检查。刷新检查按显式步骤计算列集合和样本值，并验证删除末端 `RemoveField` 的变异模型会失败；Select/Output 的字段快照不充当隐式裁剪。保存一致性夹具验证 COUNT 的类型与非空语义、MAX/SUM 的三列合同，并拒绝类型漂移、丢列和错误版本的合成证据。无法建立权限条件时失败，不以跳过断言视为通过。这些检查使用合成数据，真实业务服务另行验收。
 
 十九项通用引擎预览与酒店原合同是两组验收。[酒店只读重放入口](docs/hotel-preview-acceptance.md) 固定日经营/渠道、原合同/DEV 对齐变体四项，保存原始响应、输入哈希和未验证状态；离线 mock 通过不能关闭酒店验收。
 
@@ -114,6 +119,7 @@ TBLGEN="$PWD/target/release/tblgen" .ci-venv/bin/python scripts/check_author.py
 
 ## 工程进度
 
+- **保存与执行一致性**：[Issue #54 验收与源码核验](docs/save-consistency.md)提供 CF-01/CF-02 合成正反例、独立预期、完整快照差分及原始返回比较。固定源码已复现聚合输入消费和 COUNT 类型变化；生成器补齐独立操作数、原生全局聚合控制字段、清理投影及 Output 局部字段意图，作者输入保持不变。三类实际全局聚合产物的 Agg、后继 Select 与 Output 通过两条属性轨的连续两轮源码字段方法核验；首次完整文档仍有差异，第二轮稳定，详见原始差分。实际连续保存、完整引擎与数据库驱动返回、物理提取仍待验证。
 - **酒店加工工作流**：[验证记录](docs/hotel-workflow-validation.md)包含 11 个存量模型的反解往返、占位脚本告警和小模型独立重建试验，明确区分离线证据与尚未验证的引擎行为。
 - **DataFlow 修复与回归**：typed `gen` 在返回前校验生成的 wire；原实验中的 8 个 AddField 操作数错误和 10 个 Union 映射错误均已有回归覆盖。参见 [测试样本来源](tests/fixtures/PROVENANCE.md)。
 - **性能与校验覆盖**：[基准记录](benches/README.md)与[功能消融](benches/check-ablation.md)区分了算法提速和跳过检查的代价，附原始配对计时和复跑方法。
