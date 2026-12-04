@@ -144,14 +144,27 @@ class SaveConsistency(unittest.TestCase):
                 case = self.rows[case_name]
                 columns, rows = sqlite_reference(case, sql)
                 compare_raw(columns, rows, case["expected"])
-                expected_warnings = []
-                if model == "cf01_count_global.author.json":
-                    agg_key, = [key for key, node in self.wires[model]["dataFlow"]["nodes"].items()
-                                if node["type"] == "Agg"]
-                    expected_warnings = [("warn.agg.groupby.unprojected",
-                                          f"/dataFlow/nodes/{agg_key}/groupFields/0")]
                 self.assertEqual([(warning["rule"], warning["path"])
-                                  for warning in self.checks[model]["warnings"]], expected_warnings)
+                                  for warning in self.checks[model]["warnings"]], [])
+
+    def test_unprojected_global_group_still_has_its_exact_warning(self):
+        mutant = copy.deepcopy(self.wires["cf01_count_global.author.json"])
+        agg_key, = [key for key, node in mutant["dataFlow"]["nodes"].items() if node["type"] == "Agg"]
+        agg = mutant["dataFlow"]["nodes"][agg_key]
+        producer = mutant["dataFlow"]["nodes"][agg["inputNodes"][0]]
+        marker = {"name": "OLD_UNPROJECTED_MARKER", "dbfield": "OLD_UNPROJECTED_MARKER",
+                  "dataType": "I", "isDimension": True, "exp": "1"}
+        producer["steps"].append({"type": "AddField", "fields": [marker["name"]], "addField": marker})
+        producer["fields"].append({**marker, "inputField": marker["name"]})
+        producer["dimensions"].append({**marker, "inputField": marker["name"]})
+        agg["groupFields"] = [marker["name"]]
+        path = self.work / "unprojected_global_mutant.tbl"
+        path.write_text(encode_json(mutant), encoding="utf-8")
+        report = self.checked(path)
+        self.assertEqual([(warning["rule"], warning["path"]) for warning in report["warnings"]],
+                         [("warn.agg.groupby.unprojected", f"/dataFlow/nodes/{agg_key}/groupFields/0")])
+        with self.assertRaises(UnsupportedRefresh):
+            evaluate(mutant, synthetic_inputs(self.rows["cf01_global"]))
 
     def test_count_left_join_retains_unmatched_rows_without_counting_nulls(self):
         model = "cf01_count_left_join.author.json"
@@ -336,10 +349,11 @@ class SaveConsistency(unittest.TestCase):
                 nodes = mutant["dataFlow"]["nodes"]
                 if change.startswith("global_"):
                     agg, = [node for node in nodes.values() if node["type"] == "Agg"]
+                    metric, = [field for field in agg["fields"] if field.get("aggType") == "COUNT"]
                     if change == "global_expression":
-                        agg["fields"][0]["exp"] = "NULL"
+                        metric["exp"] = "NULL"
                     else:
-                        agg["fields"][0]["aggType"] = "SUM"
+                        metric["aggType"] = "SUM"
                 elif change == "hidden_source":
                     source = next(node for node in nodes.values() if node["type"] == "ModelTable")
                     source["fields"][0]["hidden"] = True

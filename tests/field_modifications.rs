@@ -25,7 +25,7 @@ fn spec() -> Value {
 }
 
 #[test]
-fn typed_local_edits_roundtrip_without_inheriting_aggregate_intent() {
+fn typed_local_edits_roundtrip_without_inheriting_local_intent() {
     let wire = generate(&spec()).unwrap();
     assert_eq!(
         wire["dataFlow"]["nodes"]["agg"]["fields"][1]["modifiedInfo"],
@@ -41,7 +41,7 @@ fn typed_local_edits_roundtrip_without_inheriting_aggregate_intent() {
         &wire["measures"][0],
     ] {
         assert!(field.get("modifiedInfo").is_none(), "{field}");
-        assert!(field.get("aggType").is_none(), "{field}");
+        assert_eq!(field["aggType"], "COUNT", "{field}");
         assert_eq!(field["dataType"], "I");
     }
     let recovered = decompile(&wire).unwrap();
@@ -67,6 +67,144 @@ fn typed_local_edits_roundtrip_without_inheriting_aggregate_intent() {
         output["dataFlow"]["nodes"]["default"]["fields"][0]["modifiedInfo"],
         json!({"name":"count_out","hidden":false})
     );
+}
+
+#[test]
+fn aggregate_expression_markers_roundtrip_and_stay_in_their_projection() {
+    for marker in [true, false] {
+        let mut input = spec();
+        input["nodes"][1]["fields"][1]["exp"] = json!("COUNT([text_key])");
+        input["nodes"][1]["fields"][1]["isAggFun"] = json!(marker);
+        input["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .insert(2, json!({"key":"select","type":"Select","inputs":["agg"]}));
+        input["nodes"][3]["inputs"] = json!(["select"]);
+        let wire = generate(&input).unwrap();
+        for array in ["fields", "measures"] {
+            let field = wire["dataFlow"]["nodes"]["agg"][array]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == "key_count")
+                .unwrap();
+            assert_eq!(field["isAggFun"], marker);
+            assert_eq!(field["exp"], "COUNT([text_key])");
+        }
+        for key in ["select", "default"] {
+            for array in ["fields", "measures"] {
+                for field in wire["dataFlow"]["nodes"][key][array].as_array().unwrap() {
+                    assert!(field.get("isAggFun").is_none(), "{field}");
+                    assert!(field.get("exp").is_none(), "{field}");
+                }
+            }
+        }
+        assert!(wire["measures"][0].get("isAggFun").is_none());
+        let recovered = decompile(&wire).unwrap();
+        assert!(
+            recovered["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|node| node.get("rawNode").is_none()),
+            "{recovered}"
+        );
+        assert_eq!(generate(&recovered).unwrap(), wire);
+    }
+}
+
+#[test]
+fn explicit_downstream_expression_keeps_its_own_aggregate_marker() {
+    for marker in [true, false] {
+        let mut input = spec();
+        input["nodes"][1]["fields"][1]["exp"] = json!("COUNT([text_key])");
+        input["nodes"][1]["fields"][1]["isAggFun"] = json!(!marker);
+        input["nodes"][2]["fields"] = json!([
+            {"name":"next_count","dataType":"I","isDimension":false,
+             "exp":"MAX([key_count])","isAggFun":marker}
+        ]);
+        let wire = generate(&input).unwrap();
+        for field in [
+            &wire["dataFlow"]["nodes"]["default"]["fields"][0],
+            &wire["dataFlow"]["nodes"]["default"]["measures"][0],
+            &wire["measures"][0],
+        ] {
+            assert_eq!(field["isAggFun"], marker);
+            assert_eq!(field["exp"], "MAX([key_count])");
+        }
+        assert_eq!(generate(&decompile(&wire).unwrap()).unwrap(), wire);
+    }
+}
+
+#[test]
+fn aggregate_marker_is_boolean_only_and_not_an_add_field_payload() {
+    for value in [json!(null), json!(0), json!("true"), json!([]), json!({})] {
+        let mut bad = spec();
+        bad["nodes"][1]["fields"][1]["isAggFun"] = value;
+        assert!(validate_spec(&bad)
+            .iter()
+            .any(|diag| diag.path == "/nodes/1/fields/1/isAggFun"
+                && diag.rule == "structure.field.type"));
+        assert!(generate(&bad).is_err());
+    }
+    let bad_step = json!({"format":1,"nodes":[
+        spec()["nodes"][0],
+        {"key":"step","type":"Select","inputs":["src"],"steps":[
+            {"type":"AddField","fields":["copy"],"addField":{
+                "name":"copy","dataType":"C","isDimension":true,
+                "exp":"[text_key]","isAggFun":true}}
+        ]},
+        {"key":"out","type":"Output","inputs":["step"]}
+    ]});
+    assert!(validate_spec(&bad_step)
+        .iter()
+        .any(|diag| diag.path == "/nodes/1/steps/0/addField/isAggFun"
+            && diag.rule == "structure.step.payload.key"));
+    assert!(generate(&bad_step).is_err());
+
+    let schema = tblgen::schema::schema_document();
+    assert_eq!(
+        schema["schema"]["$defs"]["field"]["properties"]["isAggFun"],
+        json!({"type":"boolean"})
+    );
+    let join = schema["schema"]["oneOf"][0]["properties"]["nodes"]["items"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["properties"]["type"]["const"] == "Join")
+        .unwrap();
+    assert_eq!(
+        join["properties"]["fields"]["items"]["properties"]["isAggFun"],
+        json!({"type":"boolean"})
+    );
+    assert!(
+        schema["schema"]["$defs"]["payloads"]["step"]["addField"]["properties"]
+            .get("isAggFun")
+            .is_none()
+    );
+}
+
+#[test]
+fn malformed_saved_aggregate_markers_keep_their_raw_values() {
+    for marker in [json!("true"), json!(1), json!(null)] {
+        let mut wire = generate(&spec()).unwrap();
+        for array in ["fields", "measures"] {
+            let field = wire["dataFlow"]["nodes"]["agg"][array]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|field| field["name"] == "key_count")
+                .unwrap();
+            field["isAggFun"] = marker.clone();
+        }
+        let recovered = decompile(&wire).unwrap();
+        assert!(recovered["nodes"]
+            .as_array()
+            .expect("unsupported marker should remain a local rawNode")
+            .iter()
+            .any(|node| node["key"] == "agg" && node.get("rawNode").is_some()));
+        assert_eq!(generate(&recovered).unwrap(), wire);
+    }
 }
 
 #[test]
@@ -106,6 +244,7 @@ fn modification_shape_and_types_are_closed_at_exact_paths() {
             "/modifiedInfo",
             "structure.field.key",
         ),
+        (json!({"isAggFun":true}), "/isAggFun", "structure.field.key"),
         (
             json!({"unknown/key":true}),
             "/unknown~1key",

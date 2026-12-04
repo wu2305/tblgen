@@ -695,6 +695,11 @@ fn validate_wire_hints(v: Option<&Value>, path: &str, ty: Option<&str>, diags: &
                                                         || (ty.is_none()
                                                             && k == "inputField"
                                                             && guard.is_string())
+                                                        || (matches!(
+                                                            ty,
+                                                            None | Some("Select" | "Output")
+                                                        ) && k == "aggType"
+                                                            && guard.is_string())
                                                 })
                                         })
                                 })
@@ -998,7 +1003,13 @@ fn validate_field_scalar_values(f: &Value, path: &str, diags: &mut Vec<Diag>) {
             }
         }
     }
-    for k in ["isDimension", "extractable", "hidden", "isPrimaryKey"] {
+    for k in [
+        "isDimension",
+        "extractable",
+        "hidden",
+        "isPrimaryKey",
+        "isAggFun",
+    ] {
         if let Some(v) = f.get(k) {
             if !v.is_boolean() {
                 diags.push(Diag::spec(
@@ -3299,10 +3310,13 @@ fn clear_field_lineage(field: &mut Map<String, Value>) {
 }
 
 /// Reset predecessor metadata that belongs to the upstream projection.
-fn clear_inherited_projection(field: &mut Map<String, Value>) {
+fn clear_inherited_projection(field: &mut Map<String, Value>, retain_agg_type: bool) {
     clear_field_lineage(field);
     field.remove("exp");
-    field.remove("aggType");
+    field.remove("isAggFun");
+    if !retain_agg_type {
+        field.remove("aggType");
+    }
     field.remove("modifiedInfo");
 }
 
@@ -3339,10 +3353,11 @@ fn merge_declared(
     input_field: &str,
     input_node: Option<&str>,
     origin: Option<(String, String)>,
+    retain_agg_type: bool,
 ) -> Value {
     let mut m = pred_field.as_object().cloned().unwrap_or_default();
     m.remove("name");
-    clear_inherited_projection(&mut m);
+    clear_inherited_projection(&mut m, retain_agg_type);
     overlay_declared_metadata(&mut m, declared);
     if let Some(nm) = declared.get("name") {
         m.insert("name".into(), nm.clone());
@@ -3709,11 +3724,12 @@ fn local_field_creator(pred: &NodeDesc, name: &str) -> bool {
     }
 }
 
-/// Identity projection for Output: strip expression/aggregation/local edits and lineage, set
-/// inputField = predecessor name, original* = proven origin, never inputNode.
+/// Identity projection for Select/Output: strip local expressions, edits and
+/// lineage, but retain aggType as designer refresh does for a direct input.
+/// Set inputField = predecessor name, original* = proven origin, never inputNode.
 fn clone_passthrough(f: &Value, pred: &NodeDesc) -> Value {
     let mut m = f.as_object().cloned().unwrap_or_default();
-    clear_inherited_projection(&mut m);
+    clear_inherited_projection(&mut m, true);
     let name = field_name(f, 0);
     m.insert("name".into(), Value::String(name.clone()));
     m.insert("inputField".into(), Value::String(name));
@@ -3784,6 +3800,7 @@ fn resolve_declared_fields(
                     &pname,
                     in_node,
                     field_origin(pf, pred, Some(alias)),
+                    d.ty.as_deref() == Some("Output"),
                 ));
             }
             _ => {
@@ -4222,6 +4239,7 @@ fn compute_union_fields(
                     r.key_field.as_str(),
                     Some(lookup.aliases[r.key_pos].as_str()),
                     origin,
+                    false,
                 ));
             }
             0 => {

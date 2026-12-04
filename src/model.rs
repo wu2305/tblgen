@@ -431,6 +431,7 @@ pub const FIELD_KEYS: &[&str] = &[
     "originalField",
     "originalNode",
     "exp",
+    "isAggFun",
     // loader-consumed scalars (DataFlowNodeImpl#loadField / DwTableLoader)
     "dateFormat",
     "dateKeyValueFormat",
@@ -703,7 +704,7 @@ pub fn step_uses_fields(ty: &str) -> bool {
 pub const STEP_PAYLOAD_KEYS: [(&str, &[&str]); 10] = [
     (
         "addField",
-        // field-shaped: reuse FIELD_KEYS (name/dataType/isDimension/exp/...)
+        // Field-shaped, but excludes projection-local expression/edit markers.
         &[
             "name",
             "dataType",

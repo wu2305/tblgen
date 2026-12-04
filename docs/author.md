@@ -53,6 +53,8 @@ filter 接受 predicate，保留作者写下的执行阶段。select 的 columns
 
 aggregate 的 groupBy 必须显式给出；空数组表示全局聚合。metrics 的每项指定 fn、column 和结果 name，可选 dbfield。SUM 接受数值列，COUNT(column) 计非空值；不隐式去重。分组结果仅暴露分组键与指标，且保留声明顺序。组键改为维度，指标改为度量。SUM 的保存精度沿用 N 输入，I 输入使用 N(19,0)；实际累加范围、引擎溢出需按数据另验。COUNT 使用 I。参考语义为无分组时即使空输入也有一行（SUM 为 NULL，COUNT 为 0），有分组时空输入无行。运行 `python3 scripts/test_author_rows.py` 可在 SQLite 核对合成输入的行多重性、NULL、零和空输入。
 
+全局聚合采用原生 Agg／Select 降低，作者语法和指标集合不变。独立操作数、内部控制字段、字段编辑意图和清理步骤全部由编译器生成，后续 filter 或 aggregate 只看到业务列。输出合同的名称、显式精度和角色由 Output 自己保存；无需在作者稿中填写 `modifiedInfo`、`isAggFun` 或内部字段。运行 `scripts/test_author_global_aggregate.py` 可核对全局聚合、后续消费者、空输入、重复匹配、输出别名及有界 oracle 的拒绝边界。源码与实机验收的区别见[保存一致性](save-consistency.md)。
+
 用 `tblgen author schema` 查询版本化 JSON Schema；作用域、绑定、类型和安全扩容由 compile 检查。完整合成配方在 examples/orders.author.json。下列命令在仓库根目录运行：
 
 ```sh

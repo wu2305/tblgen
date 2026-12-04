@@ -461,9 +461,18 @@ fn aggregate_preserves_designer_intent_for_character_count_and_integer_sum() {
         assert_eq!(aggregate["fields"][index]["modifiedInfo"], intent);
         assert_eq!(aggregate["measures"][index - 1]["modifiedInfo"], intent);
         assert_eq!(aggregate["fields"][index]["hidden"], false);
-        assert!(compiled.wire["measures"][index - 1]
-            .get("modifiedInfo")
-            .is_none());
+        // Output owns its public contract, without reusing Agg's local
+        // function edit or the private output-copy name.
+        let output_intent = json!({"name":name,"hidden":false,
+            "dataType":data_type,"length":19,"decimal":0,"isDimension":false});
+        assert_eq!(
+            compiled.wire["measures"][index - 1]["modifiedInfo"],
+            output_intent
+        );
+        assert_eq!(
+            compiled.wire["dataFlow"]["nodes"]["default"]["fields"][index]["modifiedInfo"],
+            output_intent
+        );
     }
 }
 

@@ -317,7 +317,8 @@ fn lineage_identity_clone_rules() {
     // src0/x0 pair is rewritten, not trusted
     assert_eq!(bf["originalNode"], json!("a"));
     assert_eq!(bf["originalField"], json!("x"));
-    // exp/aggType dropped at hop
+    // Local expressions are dropped at a direct hop; aggregation metadata is
+    // inherited by Select/Output as it is during designer refresh.
     let spec2 = json!({
         "format": 1,
         "nodes": [
@@ -331,7 +332,11 @@ fn lineage_identity_clone_rules() {
     let tbl2 = generate(&spec2).unwrap();
     let bf2 = &tbl2.pointer("/dataFlow/nodes/b/fields/0").unwrap();
     assert!(bf2.get("exp").is_none());
-    assert!(bf2.get("aggType").is_none());
+    assert_eq!(bf2["aggType"], "SUM");
+    assert_eq!(
+        tbl2["dataFlow"]["nodes"]["default"]["fields"][0]["aggType"],
+        "SUM"
+    );
 }
 
 // ---------------------------------------------------------------------------

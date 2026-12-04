@@ -341,16 +341,23 @@ fn container_hints(
             if new_field.get("name").and_then(Value::as_str) != Some(name) {
                 continue;
             }
-            let keys: &[&str] = if ty.is_some() {
-                &["originalNode", "originalField", "length", "decimal"]
-            } else {
-                &[
+            let keys: &[&str] = match ty {
+                Some("Select" | "Output") => &[
+                    "originalNode",
+                    "originalField",
+                    "length",
+                    "decimal",
+                    "aggType",
+                ],
+                Some(_) => &["originalNode", "originalField", "length", "decimal"],
+                None => &[
                     "originalNode",
                     "originalField",
                     "inputField",
                     "length",
                     "decimal",
-                ]
+                    "aggType",
+                ],
             };
             let omitted: Map<String, Value> = keys
                 .iter()
@@ -838,6 +845,7 @@ fn fields_fit_schema(f: &Value) -> bool {
                 });
                 o.keys().all(|k| field_key_allowed(k))
                     && modifications_fit
+                    && o.get("isAggFun").is_none_or(Value::is_boolean)
                     && o.get("name")
                         .and_then(Value::as_str)
                         .map(|s| !s.is_empty())

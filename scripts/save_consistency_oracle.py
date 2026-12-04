@@ -8,12 +8,12 @@ into the expected contract. Only explicitly supported fixture operations run.
 """
 
 from collections import Counter
-from decimal import Context, Decimal, MAX_EMAX, MIN_EMIN, localcontext
+from decimal import Decimal
 from pathlib import Path
 import re
 
 from author_output_refresh_oracle import (
-    Table, UnsupportedRefresh, aggregate as global_aggregate, name, position,
+    Table, UnsupportedRefresh, aggregate as global_aggregate, exact_sum, global_control, name, position,
     require, saved_overrides, select,
 )
 
@@ -37,25 +37,6 @@ class SyntheticMismatch(AssertionError):
         super().__init__(f"{code}: {message}")
 
 
-def exact_sum(values):
-    """Sum finite JSON numbers without binary floats or Decimal context rounding."""
-    require(all(type(value) is int or isinstance(value, Decimal) for value in values),
-            "SUM fixture contains a non-exact numeric input")
-    if not values:
-        return None
-    if all(type(value) is int for value in values):
-        return sum(values)
-    decimals = [Decimal(value) for value in values]
-    require(all(value.is_finite() for value in decimals), "SUM fixture contains non-finite input")
-    whole = max(1, max(value.adjusted() + 1 for value in decimals))
-    fraction = max(0, -min(value.as_tuple().exponent for value in decimals))
-    # A caller may also narrow exponent limits or disable overflow traps.
-    # Start from an independent context rather than inheriting those settings.
-    with localcontext(Context(prec=whole + fraction + len(str(len(values))) + 1,
-                              Emin=MIN_EMIN, Emax=MAX_EMAX, clamp=0)):
-        return sum(decimals, Decimal(0))
-
-
 def aggregate(table, node, parent):
     fields = node.get("fields")
     groups = node.get("groupFields")
@@ -64,11 +45,15 @@ def aggregate(table, node, parent):
     require(all(isinstance(field, dict) and field.get("hidden") is not True
                 and field.get("invalid") is not True for field in fields),
             "hidden or invalid Agg fixture fields are unsupported")
-    require(all("exp" not in field for field in fields), "expression Agg fields are unsupported")
     projected = {name(field.get("name")).upper(): field for field in fields}
     require(len(projected) == len(fields), "duplicate Agg fixture names")
     group_keys = [name(group).upper() for group in groups]
     require(len(set(group_keys)) == len(group_keys), "duplicate aggregate group reference")
+    if any("exp" in projected[group] or "isAggFun" in projected[group]
+           for group in group_keys if group in projected):
+        global_control(node)
+        return global_aggregate(table, node, parent)
+    require(all("exp" not in field for field in fields), "expression Agg fields are unsupported")
     if not any(group in projected for group in group_keys):
         # The existing bounded implementation checks the actual constant-marker
         # producer. A missing projected group must never silently become global.

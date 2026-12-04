@@ -244,16 +244,21 @@ fn project(plan: &mut Plan, s: &Value, path: &str, op: &str) -> Result<()> {
     Ok(())
 }
 
-/// The platform aggregates by *input query field*. Give each metric its own
-/// field so COUNT(x), SUM(x), and grouping by x can coexist. For global
-/// aggregation a non-projected marker switches the contributor to aggregate
-/// mode; projecting it would generate GROUP BY and lose the empty-input row.
+struct AggregateInputs {
+    operands: Vec<String>,
+    global_control: Option<String>,
+}
+
+/// The platform aggregates by input query field. Give each metric its own
+/// field so COUNT(x), SUM(x), and grouping by x can coexist. Reserve a local
+/// aggregate control name for a global result; an upstream constant would be
+/// restored as a grouping column by the designer and lose the empty-input row.
 fn aggregate_inputs(
     plan: &mut Plan,
     metrics: &[Value],
-    groups: &mut Vec<String>,
+    groups: &[String],
     path: &str,
-) -> Result<Vec<String>> {
+) -> Result<AggregateInputs> {
     let key = plan.next_key();
     let mut reserved = std::collections::HashSet::new();
     for f in plan.scope.0.iter().map(|c| &c.field).chain(metrics.iter()) {
@@ -284,13 +289,7 @@ fn aggregate_inputs(
         steps.push(json!({"type":"AddField","fields":[name],"addField":f}));
         operands.push(name);
     }
-    let mut marker = None;
-    if groups.is_empty() {
-        let name = fresh("global");
-        steps.push(json!({"type":"AddField","fields":[name],"addField":{"name":name,"dbfield":name,"dataType":"I","isDimension":true,"exp":"1"}}));
-        groups.push(name.clone());
-        marker = Some(name);
-    }
+    let global_control = groups.is_empty().then(|| fresh("global"));
     // Agg refresh enumerates every predecessor column, including undeclared
     // numeric measures which would reappear as visible SUM results. Copy the
     // operands first, then remove original columns that are not grouping keys.
@@ -308,15 +307,18 @@ fn aggregate_inputs(
     plan.push(
         node,
         path,
-        json!({"op":"aggregateInputs","metricOperands":operands,"globalMarker":marker}),
+        json!({"op":"aggregateInputs","metricOperands":operands}),
     );
-    Ok(operands)
+    Ok(AggregateInputs {
+        operands,
+        global_control,
+    })
 }
 
 fn aggregate(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
     keys(s, path, &["op", "groupBy", "metrics"])?;
     let mut columns = bound_list(&plan.scope, &s["groupBy"], &ptr_push(path, "groupBy"))?;
-    let mut groups: Vec<_> = columns.iter().map(|c| c.name().to_owned()).collect();
+    let groups: Vec<_> = columns.iter().map(|c| c.name().to_owned()).collect();
     let group_ids: Vec<_> = columns.iter().map(|c| c.id.clone()).collect();
     let mut fields = vec![];
     for c in &mut columns {
@@ -333,7 +335,25 @@ fn aggregate(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
             "aggregate requires explicit metrics",
         ));
     }
-    let operands = aggregate_inputs(plan, metrics, &mut groups, path)?;
+    let inputs = aggregate_inputs(plan, metrics, &groups, path)?;
+    if let Some(control) = &inputs.global_control {
+        // The contributor requires a nonempty groupFields list to enter its
+        // aggregate branch. A real local aggregate expression is retained by
+        // designer refresh; isAggFun keeps it out of SQL GROUP BY. It must not
+        // bind an upstream field: the backend would retain that bare query
+        // column instead of installing MAX(1). Remove the control below before
+        // any author-visible consumer, including another aggregate or filter.
+        fields.push(json!({
+            "name": control, "dbfield": control,
+            "dataType": "I", "length": 19, "decimal": 0,
+            "isDimension": true, "hidden": false,
+            "exp": "MAX(1)", "isAggFun": true,
+            "modifiedInfo": {
+                "name": control, "dataType": "I", "length": 19, "decimal": 0,
+                "isDimension": true, "hidden": false
+            }
+        }));
+    }
     let mut metric_plan = vec![];
     let key = plan.next_key();
     for (i, m) in metrics.iter().enumerate() {
@@ -404,7 +424,7 @@ fn aggregate(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
             dependencies: vec![input.id.clone()],
         });
         f["aggType"] = json!(function);
-        f["inputField"] = json!(operands[i]);
+        f["inputField"] = json!(inputs.operands[i]);
         f["hidden"] = json!(false);
         // The designer refreshes Agg fields from their operands and then
         // reapplies explicit edits. Preserve the complete metric intent: type
@@ -424,13 +444,26 @@ fn aggregate(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
     // The designer stores direct group identifiers in uppercase and compares
     // them to uppercase field names while refreshing. Preserve field spelling
     // in the actual projection and normalize only these lookup identifiers.
-    let groups: Vec<_> = groups.iter().map(|name| name.to_uppercase()).collect();
+    let groups: Vec<_> = groups
+        .iter()
+        .chain(inputs.global_control.iter())
+        .map(|name| name.to_uppercase())
+        .collect();
     let node = json!({"key":key,"alias":key,"type":"Agg","inputs":[plan.head],"config":{"groupFields":groups},"fields":fields});
     plan.scope = Scope(columns);
     plan.push(
         node,
         path,
-        json!({"op":"aggregate","groupIds":group_ids,"metrics":metric_plan}),
+        json!({"op":"aggregate","groupIds":group_ids,"metrics":metric_plan,
+            "globalControl": inputs.global_control}),
     );
+    if let Some(control) = inputs.global_control {
+        let node = plan.select_node(vec![json!({"type":"RemoveField","fields":[control]})]);
+        plan.push(
+            node,
+            path,
+            json!({"op":"aggregateCleanup","removed":[control]}),
+        );
+    }
     Ok(())
 }

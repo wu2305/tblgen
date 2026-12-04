@@ -70,7 +70,7 @@ fn field_ref_schema() -> Value {
 
 fn field_property_schema(key: &str) -> Value {
     match key {
-        "isDimension" | "extractable" | "hidden" | "isPrimaryKey" => bool_s(),
+        "isDimension" | "extractable" | "hidden" | "isPrimaryKey" | "isAggFun" => bool_s(),
         "length" | "decimal" => int_s(),
         _ => str_s(),
     }
@@ -142,13 +142,12 @@ fn col_to_row_cell_def() -> Value {
 fn step_payload_defs() -> Value {
     let mut d = Map::new();
 
-    // AddField keeps its scalar payload contract. Node-local designer edits
-    // are not step payloads and must not be advertised via the field $ref.
+    // AddField keeps its scalar payload contract. Projection-local expression
+    // markers and designer edits must not be advertised via the field $ref.
     let mut add_field = field_def();
-    add_field["properties"]
-        .as_object_mut()
-        .unwrap()
-        .remove("modifiedInfo");
+    for key in ["modifiedInfo", "isAggFun"] {
+        add_field["properties"].as_object_mut().unwrap().remove(key);
+    }
     add_field["required"] = json!(["name", "dataType", "isDimension", "exp"]);
     d.insert("addField".into(), add_field);
 
@@ -515,6 +514,9 @@ fn wire_schema(ty: Option<&str>) -> Value {
     }
     if ty.is_none() {
         guards.insert("inputField".into(), str_s());
+    }
+    if matches!(ty, None | Some("Select" | "Output")) {
+        guards.insert("aggType".into(), str_s());
     }
     let mut guards = obj(Value::Object(guards), &[]);
     guards

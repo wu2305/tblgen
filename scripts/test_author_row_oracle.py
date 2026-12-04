@@ -160,8 +160,29 @@ class AggregateGroupingRows(unittest.TestCase):
             nodes["agg"]["inputNodes"] = ["copies"]
         return {"dataFlow": {"nodes": nodes}}
 
-    def result(self, value):
-        oracle = WireRows(value, self.inputs)
+    def computed_wire(self):
+        value = self.aggregate_wire(["CONTROL"], global_count=True)
+        nodes = value["dataFlow"]["nodes"]
+        operands = ["amount_sum", "amount_count"]
+        nodes["copies"]["steps"] = [add_step(operand, "[amount]") for operand in operands]
+        nodes["copies"]["steps"].append({"type": "RemoveField", "fields": ["straße", "amount"]})
+        nodes["copies"]["fields"] = [{"name": operand} for operand in operands]
+        control = {"name": "control", "dbfield": "control", "dataType": "I", "length": 19,
+                   "decimal": 0, "isDimension": True, "hidden": False,
+                   "exp": "MAX(1)", "isAggFun": True}
+        control["modifiedInfo"] = {key: control[key] for key in
+                                   ("name", "dataType", "length", "decimal", "isDimension", "hidden")}
+        for field, operand in zip(nodes["agg"]["fields"], operands):
+            field["inputField"] = operand
+        nodes["agg"]["fields"].insert(0, control)
+        nodes["cleanup"] = {"type": "Select", "inputNodes": ["agg"],
+                            "steps": [{"type": "RemoveField", "fields": ["control"]}],
+                            "fields": [{"name": "total"}, {"name": "count"}]}
+        nodes["default"]["inputNodes"] = ["cleanup"]
+        return value
+
+    def result(self, value, inputs=None):
+        oracle = WireRows(value, self.inputs if inputs is None else inputs)
         try:
             return oracle.result()
         finally:
@@ -199,6 +220,39 @@ class AggregateGroupingRows(unittest.TestCase):
         mutant["dataFlow"]["nodes"]["copies"]["steps"][0]["addField"]["exp"] = "2"
         with self.assertRaises(AssertionError):
             self.result(mutant)
+
+    def test_computed_global_control_is_a_real_nullable_aggregate_column(self):
+        value = self.computed_wire()
+        self.assertEqual(self.result(value), (["total", "count"], [(5, 2)]))
+        fields, _ = self.inputs["source"]
+        empty = {"source": (fields, [])}
+        self.assertEqual(self.result(value, empty), (["total", "count"], [(None, 0)]))
+        exposed = copy.deepcopy(value)
+        exposed["dataFlow"]["nodes"]["default"]["inputNodes"] = ["agg"]
+        exposed["dataFlow"]["nodes"]["default"]["fields"].insert(
+            0, {"name": "control", "inputField": "control"})
+        self.assertEqual(self.result(exposed), (["control", "total", "count"], [(1, 5, 2)]))
+        self.assertEqual(self.result(exposed, empty),
+                         (["control", "total", "count"], [(None, None, 0)]))
+
+    def test_computed_global_control_cannot_be_assumed_or_implicitly_discarded(self):
+        for mutation in ("expression", "flag", "binding", "missing", "cleanup"):
+            with self.subTest(mutation=mutation):
+                mutant = self.computed_wire()
+                nodes = mutant["dataFlow"]["nodes"]
+                control = nodes["agg"]["fields"][0]
+                if mutation == "expression":
+                    control["exp"] = "1"
+                elif mutation == "flag":
+                    control["isAggFun"] = False
+                elif mutation == "binding":
+                    control["inputField"] = "amount_sum"
+                elif mutation == "missing":
+                    nodes["agg"]["fields"].remove(control)
+                else:
+                    nodes["cleanup"]["steps"] = []
+                with self.assertRaises(AssertionError):
+                    self.result(mutant)
 
 
 if __name__ == "__main__":

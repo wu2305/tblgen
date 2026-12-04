@@ -39,7 +39,9 @@ tblgen check projects/P
 
 `author gen` 在最终输入仍有非契约列时生成末端筛选。已有 `.tbl` 的 `check` 按顶层维度/度量合同、可推导的 Select 步骤和左/全关联输入，使用 `warn.output.refresh.passthrough` 提示刷新 Output 时可能带入的额外字段。Output 的字段缓存缺失或过时时仍按顶层合同检查；遇到未知步骤或歧义绑定，只保留能够证明的字段信息。累计推导超过 65,536 个列名或 16 MiB 列名文本时，以 `warn.output.refresh.limit` 明确报告尚未验证。实机刷新和物理表结构需要独立验证。页面“原始字段”中的 `[节点].[字段]` 是血缘标签；不同度量可以显示同一标签，应按逻辑字段名和物理列名分别核对。
 
-Agg 的可见直接计数字段声明为已知非数值类型时，`check` 报告 `warn.agg.count.type`；不同可见聚合输出共用已知单输入字段时报告 `warn.agg.inputField.shared`。字符输入的 `COUNT` 合法，独立操作数、隐藏镜像及显式表达式不按上述形状告警。两项都是保存与执行风险提示，不改变成功退出码。保存前后比较、原始返回列类型及合成正反例见[保存一致性验收](docs/save-consistency.md)。
+Agg 的可见直接计数字段声明为已知非数值类型时，`check` 报告 `warn.agg.count.type`；已知单前序的输入被前一字段消费、后续聚合已无独立操作数时报告 `warn.agg.inputField.shared`。字符输入的 `COUNT` 合法；隐藏字段也可能先消费输入，不能只检查可见字段是否同名。空分组配置与未投影直接分组分别有 `warn.agg.groupby.empty` 和 `warn.agg.groupby.unprojected`。这些风险告警不改变成功退出码。
+
+`author` 的全局聚合继续写 `groupBy: []`。编译器自动生成原生 Agg 的局部聚合控制字段、独立操作数和清理 Select，并固化 Output 自己的名称、类型与角色合同；不用新增作者参数或手写 SQL、临时列及连线。固定源码方法已核验两轮字段刷新和有界查询编译，实际保存、完整引擎与物理提取仍需独立验收。证据及限制见[保存一致性验收](docs/save-consistency.md)。
 
 ### 多表、复合键与 Ods
 
