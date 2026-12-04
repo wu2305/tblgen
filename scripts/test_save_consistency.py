@@ -7,6 +7,7 @@ execution, or physical extraction as passed. Those require separate evidence.
 """
 
 import copy
+from contextlib import closing
 from decimal import Decimal, Overflow, localcontext
 import os
 from pathlib import Path
@@ -55,7 +56,7 @@ def synthetic_inputs(case):
 
 def sqlite_reference(case, sql):
     """Use independently written SQL, never wire/Output fields, for small inputs."""
-    with sqlite3.connect(":memory:") as database:
+    with closing(sqlite3.connect(":memory:")) as database:
         for key, source in case["inputs"].items():
             columns = source["columns"]
             # Fixture identifiers are hand-written and deliberately simple.
