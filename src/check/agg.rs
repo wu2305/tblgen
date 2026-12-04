@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use super::{err, warn};
-use crate::model::{cite, field_eq, skipped_field, Diag};
+use crate::model::{cite, field_eq, ptr_escape, skipped_field, Diag};
 
 fn agg_source() -> String {
     format!(
@@ -106,6 +106,107 @@ fn upstream_exact_names(node: &Value) -> Option<HashSet<&str>> {
         .collect()
 }
 
+/// The Agg contributor splits on the literal `].[`, discards trailing empty
+/// segments (Java String.split), then removes the last UTF-16 unit of the
+/// final segment. Only the resulting qualified key consults groupFieldsMap.
+fn execution_group<'a>(
+    group: &'a str,
+    group_map: Option<&'a serde_json::Map<String, Value>>,
+) -> Result<Option<&'a str>, &'a str> {
+    let Some((_, tail)) = group.trim_end_matches("].[").rsplit_once("].[") else {
+        return Ok(Some(group));
+    };
+    let Some((end, last)) = tail.char_indices().next_back() else {
+        return Ok(Some(group));
+    };
+    if last.len_utf16() == 2 {
+        // Removing half a surrogate pair cannot match any JSON field name.
+        return Ok(None);
+    }
+    if end == 0 {
+        return Ok(Some(group));
+    }
+    let key = &tail[..end];
+    match group_map.and_then(|map| map.get(key)) {
+        Some(Value::Null) => Err(key),
+        Some(target) => Ok(target.as_str()),
+        None => Ok(Some(key)),
+    }
+}
+
+/// Distinguish the contributor's nonempty grouping branch from the field names
+/// it can match. Even a qualified item mapping to an empty string enters that branch.
+fn execution_groups(node: &Value, base: &str, diags: &mut Vec<Diag>) -> (bool, HashSet<String>) {
+    let group_map = node.get("groupFieldsMap").and_then(|value| {
+        let Some(map) = value.as_object() else {
+            diags.push(err(
+                format!("{base}/groupFieldsMap"),
+                "agg.groupfieldmap.invalid",
+                cite::NODE_IMPL,
+                "groupFieldsMap must be an object when present",
+            ));
+            return None;
+        };
+        // The loader casts every map value to String, even for unused keys.
+        // A null passes that cast and fails only if a qualified group uses it.
+        for (key, target) in map {
+            if !target.is_null() && !target.is_string() {
+                diags.push(err(
+                    format!("{base}/groupFieldsMap/{}", ptr_escape(key)),
+                    "agg.groupfieldmap.invalid",
+                    cite::NODE_IMPL,
+                    "groupFieldsMap value must be a string or null",
+                ));
+            }
+        }
+        Some(map)
+    });
+    let mut group_set = HashSet::new();
+    let mut has_groups = false;
+    let Some(groups) = node.get("groupFields") else {
+        return (has_groups, group_set);
+    };
+    let Some(entries) = groups.as_array() else {
+        diags.push(err(
+            format!("{base}/groupFields"),
+            "agg.groupfields.invalid",
+            cite::NODE_IMPL,
+            "groupFields must be an array when present",
+        ));
+        return (has_groups, group_set);
+    };
+    for (index, entry) in entries.iter().enumerate() {
+        // loadGroupInfo casts each entry to String before its Java isNotBlank check.
+        let group = match entry {
+            Value::String(group) if java_nonblank(group) => group,
+            Value::String(_) | Value::Null => continue,
+            _ => {
+                diags.push(err(
+                    format!("{base}/groupFields/{index}"),
+                    "agg.groupfields.invalid",
+                    cite::NODE_IMPL,
+                    "groupFields entry must be a string or null",
+                ));
+                continue;
+            }
+        };
+        has_groups = true;
+        match execution_group(group, group_map) {
+            Ok(Some(name)) => {
+                group_set.insert(name.to_uppercase());
+            }
+            Ok(None) => {}
+            Err(key) => diags.push(err(
+                format!("{}/groupFieldsMap/{}", base, ptr_escape(key)),
+                "agg.groupfieldmap.invalid",
+                cite::AGG_NODE,
+                "qualified group maps to null and cannot be used as a group name",
+            )),
+        }
+    }
+    (has_groups, group_set)
+}
+
 /// A qualified group may use groupFieldsMap. For literal groups, compare
 /// retained projections against known upstream names using platform case folding.
 fn unprojected_groups<'a>(
@@ -138,6 +239,7 @@ fn check_result_risks(
     fields: &[Value],
     base: &str,
     group_set: &HashSet<String>,
+    has_groups: bool,
     pred_fields: Option<&HashSet<String>>,
 ) {
     let count_source = "src/author/steps.rs COUNT metadata; docs/pr52-pr53-integration-review.md (Issue #54 CF-01)";
@@ -158,7 +260,7 @@ fn check_result_risks(
 
         // COUNT accepts character operands. Only incompatible result metadata
         // is evidence here; numeric N is also compatible with an integer count.
-        if !group_set.is_empty()
+        if has_groups
             && !hidden(f)
             && !has_exp(f)
             && !grouped
@@ -218,8 +320,39 @@ fn check_result_risks(
     }
 }
 
+struct MirrorAggregation<'a> {
+    partition: &'static str,
+    index: usize,
+    function: &'a str,
+}
+
+fn mirror_aggregations(node: &Value) -> HashMap<String, Vec<MirrorAggregation<'_>>> {
+    let mut mirrors: HashMap<String, Vec<MirrorAggregation<'_>>> = HashMap::new();
+    for partition in ["dimensions", "measures"] {
+        let Some(entries) = object_array(node, partition) else {
+            continue;
+        };
+        for (index, entry) in entries.iter().enumerate() {
+            if let (Some(name), Some(function)) =
+                (field_name(entry), nonblank_str(entry, "aggType"))
+            {
+                mirrors
+                    .entry(name.to_uppercase())
+                    .or_default()
+                    .push(MirrorAggregation {
+                        partition,
+                        index,
+                        function,
+                    });
+            }
+        }
+    }
+    mirrors
+}
+
 /// Structural errors use the primary `fields` copy observed in query execution;
-/// dimensions/measures and groupFieldsMap remain metadata mirrors in that path.
+/// dimensions/measures are mirrors. Qualified group items resolve through the
+/// case-sensitive map before the backend compares logical names case-insensitively.
 /// Save-dependent result risks are warnings and require platform verification.
 pub(super) fn check_agg(
     diags: &mut Vec<Diag>,
@@ -247,17 +380,7 @@ pub(super) fn check_agg(
         .filter(|(names, _)| !names.is_empty());
     let upstream_known = known_names.is_some();
 
-    let group_set: HashSet<String> = node
-        .get("groupFields")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .filter(|s| java_nonblank(s))
-                .map(str::to_uppercase)
-                .collect()
-        })
-        .unwrap_or_default();
+    let (has_groups, group_set) = execution_groups(node, base, diags);
 
     if let Some(fields) = object_array(node, "fields") {
         if let (Some(names), Some(groups)) =
@@ -266,7 +389,7 @@ pub(super) fn check_agg(
             let missing = unprojected_groups(&group_set, names, fields);
             if !missing.is_empty() {
                 for (i, group) in groups.iter().enumerate() {
-                    let Some(group) = group.as_str() else {
+                    let Some(group) = group.as_str().filter(|name| !name.contains("].[")) else {
                         continue;
                     };
                     if !missing.contains(group.to_uppercase().as_str()) {
@@ -284,7 +407,7 @@ pub(super) fn check_agg(
                 }
             }
         }
-        if group_set.is_empty()
+        if !has_groups
             && fields.iter().any(|f| {
                 !skipped_field(f) && nonblank_str(f, "aggType").is_some_and(valid_agg_type)
             })
@@ -299,6 +422,7 @@ pub(super) fn check_agg(
                 ),
             ));
         }
+        let mut mirrors = None;
         for (i, f) in fields.iter().enumerate() {
             if skipped_field(f) {
                 continue;
@@ -320,9 +444,7 @@ pub(super) fn check_agg(
             }
 
             let mut count_input_invalid = false;
-            if !group_set.is_empty()
-                && matches!(nonblank_str(f, "aggType"), Some("COUNT" | "DISTINCTCOUNT"))
-            {
+            if has_groups && matches!(nonblank_str(f, "aggType"), Some("COUNT" | "DISTINCTCOUNT")) {
                 if let Some((names, folded_names)) = known_names {
                     let binding = loaded_input(f);
                     if !binding.is_some_and(|(_, input)| names.contains(input)) {
@@ -417,7 +539,7 @@ pub(super) fn check_agg(
                 ));
             }
 
-            if !group_set.is_empty()
+            if has_groups
                 && is_dim
                 && !hidden(f)
                 && !has_exp(f)
@@ -435,27 +557,20 @@ pub(super) fn check_agg(
                 ));
             }
 
-            // The tested executor accepts mirror conflicts and uses fields as
-            // the winner. Surface the ambiguity as a warning rather than a
-            // false execution error.
-            let primary_agg = nonblank_str(f, "aggType");
-            for array in ["dimensions", "measures"] {
-                let Some(arr) = object_array(node, array) else {
-                    continue;
-                };
-                for (ci, copy) in arr.iter().enumerate() {
-                    if !field_name(copy).is_some_and(|cn| field_eq(cn, name)) {
-                        continue;
-                    }
-                    if let (Some(a), Some(b)) = (primary_agg, nonblank_str(copy, "aggType")) {
-                        if !field_eq(a, b) {
+            // Only primary declarations with an aggregation can conflict with mirrors.
+            // Index matching copies once, retaining partition and entry order for diagnostics.
+            if let Some(primary) = nonblank_str(f, "aggType") {
+                let mirrors = mirrors.get_or_insert_with(|| mirror_aggregations(node));
+                if let Some(copies) = mirrors.get(&name.to_uppercase()) {
+                    for copy in copies {
+                        if !field_eq(primary, copy.function) {
                             diags.push(warn(
-                                format!("{}/{}/{}/aggType", base, array, ci),
+                                format!("{}/{}/{}/aggType", base, copy.partition, copy.index),
                                 "agg.aggtype.conflict",
                                 &source,
                                 format!(
                                     "Agg node {:?} field {:?} has aggType {:?} in fields but {:?} in {}; the tested executor uses fields",
-                                    node_key, name, a, b, array
+                                    node_key, name, primary, copy.function, copy.partition
                                 ),
                             ));
                         }
@@ -469,6 +584,7 @@ pub(super) fn check_agg(
             fields,
             base,
             &group_set,
+            has_groups,
             pred_fields.as_ref(),
         );
     }
