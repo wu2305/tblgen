@@ -38,8 +38,10 @@ fn wire_errors(tbl: &Value) -> Vec<Diag> {
 
 #[test]
 fn refresh_tracks_left_join_inputs_not_repeated_original_field_labels() {
-    let field = |name: &str| json!({"name":name,"dataType":"I","isDimension":false,
-        "originalNode":"fact","originalField":"amount"});
+    let field = |name: &str| {
+        json!({"name":name,"dataType":"I","isDimension":false,
+        "originalNode":"fact","originalField":"amount"})
+    };
     let mut amount = field("income");
     amount["inputField"] = json!("amount");
     amount["inputNode"] = json!("left");
@@ -51,11 +53,20 @@ fn refresh_tracks_left_join_inputs_not_repeated_original_field_labels() {
         "s":{"id":"s","type":"Select","inputNodes":["j"],"fields":[field("income")]},
         "default":{"id":"default","type":"Output","inputNodes":["s"],"fields":[field("income")]}
     }}});
-    let warnings = |m: &Value| check(m).into_iter().filter(|d| d.rule=="warn.output.refresh.passthrough").collect::<Vec<_>>();
+    let warnings = |m: &Value| {
+        check(m)
+            .into_iter()
+            .filter(|d| d.rule == "warn.output.refresh.passthrough")
+            .collect::<Vec<_>>()
+    };
     let before = warnings(&model);
     assert_eq!(before.len(), 1);
-    assert!(before[0].message.contains("[\"key\", \"key(1)\"]"), "{before:?}");
-    model["dataFlow"]["nodes"]["s"]["steps"] = json!([{"type":"RemoveField","fields":["KEY","key(1)"]}]);
+    assert!(
+        before[0].message.contains("[\"key\", \"key(1)\"]"),
+        "{before:?}"
+    );
+    model["dataFlow"]["nodes"]["s"]["steps"] =
+        json!([{"type":"RemoveField","fields":["KEY","key(1)"]}]);
     assert!(warnings(&model).is_empty());
 }
 

@@ -47,7 +47,10 @@ fn ordered_subset_is_fenced_before_designer_refreshes_output() {
     let compiled = compile(&model, &snapshot(&["amount", "helper"])).unwrap();
     let nodes = &compiled.wire["dataFlow"]["nodes"];
     let head = nodes["default"]["inputNodes"][0].as_str().unwrap();
-    assert_eq!(nodes[head]["steps"], json!([{"type":"RemoveField","fields":["helper"]}]));
+    assert_eq!(
+        nodes[head]["steps"],
+        json!([{"type":"RemoveField","fields":["helper"]}])
+    );
     assert_eq!(nodes[head]["fields"].as_array().unwrap().len(), 1);
     assert_eq!(nodes[head]["fields"][0]["name"], "amount");
     check_contract(&model["output"], &compiled.wire).unwrap();
