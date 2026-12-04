@@ -52,7 +52,7 @@ fn bracket_token(s: &str, pos: usize) -> Option<(String, usize)> {
 
 /// Parse exactly `[alias].[field]`, including whitespace around the dot and
 /// the platform's `]]` escape inside bracketed identifiers.
-fn parse_qualified(input: &str) -> Option<(String, String)> {
+pub(super) fn parse_qualified(input: &str) -> Option<(String, String)> {
     let (alias, mut pos) = bracket_token(input, 0)?;
     while input
         .as_bytes()

@@ -2,172 +2,487 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use super::{err, src, warn};
+use super::{err, projection::parse_qualified, src, warn};
 use crate::model::{cite, evolve_names, ptr_escape, skipped_field, Diag};
 
-/// Reuse saved aliases by direct input binding, not by originalField: many
-/// independent columns can legitimately share one original-field label.
-/// Left/full joins keep both keys. Other join types need condition-aware
-/// pruning, so use the saved layout rather than guessing for those.
-fn refreshed_join_names(
-    node: &Value,
-    nodes: &serde_json::Map<String, Value>,
-) -> Option<Vec<String>> {
-    let inputs = node["inputNodes"].as_array()?;
-    let conditions = node["joinConditions"].as_array()?;
-    if inputs.len() < 2
-        || conditions.len() + 1 != inputs.len()
-        || !conditions
-            .iter()
-            .all(|c| matches!(c["joinType"].as_str(), Some("LeftJoin" | "FullJoin")))
-    {
-        return None;
-    }
-    let mut bindings = HashMap::new();
-    for f in node["fields"].as_array()? {
-        let source = (
-            f["inputNode"].as_str()?.to_uppercase(),
-            f["inputField"].as_str()?.to_uppercase(),
-        );
-        if bindings.insert(source, f).is_some() {
-            return None;
-        }
-    }
-    let mut used = HashSet::new();
-    let mut result = Vec::new();
-    for key in inputs {
-        let key = key.as_str()?;
-        let input = nodes.get(key)?;
-        let alias = input["alias"].as_str().unwrap_or(key).to_uppercase();
-        for f in input["fields"].as_array()? {
-            // getFieldsInfo() on ordinary input nodes excludes hidden fields
-            // before Join allocates logical names (including numeric suffixes).
-            if f["hidden"] == true || skipped_field(f) {
-                continue;
-            }
-            let name = f["name"].as_str()?;
-            let saved = bindings.get(&(alias.clone(), name.to_uppercase()));
-            let mut display = saved
-                .and_then(|v| v["name"].as_str())
-                .unwrap_or(name)
-                .to_owned();
-            let mut suffix = 0;
-            while !used.insert(display.to_uppercase()) {
-                if saved.is_some() {
-                    return None;
-                }
-                suffix += 1;
-                display = format!("{name}({suffix})");
-            }
-            let visible = saved.copied().unwrap_or(f);
-            if !skipped_field(visible) && visible["hidden"] != true {
-                result.push(display);
-            }
-        }
-    }
-    Some(result)
+// Cumulative limits include cached layouts and names being expanded. They
+// bound this optional analysis; exceeding either is reported as unverified.
+const REFRESH_FIELD_BUDGET: usize = 65_536;
+const REFRESH_NAME_BYTES_BUDGET: usize = 16 * 1024 * 1024;
+
+#[derive(Debug)]
+struct RefreshLimit;
+
+struct RefreshBudget {
+    fields_remaining: usize,
+    bytes_remaining: usize,
 }
 
-/// Follow the terminal Select chain back to a known layout; do not treat
-/// intermediate fields arrays as executable RemoveField steps.
-fn check_refresh_inputs(
-    diags: &mut Vec<Diag>,
-    nodes: &serde_json::Map<String, Value>,
-    output: &Value,
-    contract: &[Value],
-) {
-    fn parent(n: &Value) -> Option<&str> {
-        let [p] = n.get("inputNodes")?.as_array()?.as_slice() else {
-            return None;
-        };
-        p.as_str()
+impl RefreshBudget {
+    fn take(&mut self, fields: usize, bytes: usize) -> Result<(), RefreshLimit> {
+        let fields_remaining = self
+            .fields_remaining
+            .checked_sub(fields)
+            .ok_or(RefreshLimit)?;
+        let bytes_remaining = self
+            .bytes_remaining
+            .checked_sub(bytes)
+            .ok_or(RefreshLimit)?;
+        self.fields_remaining = fields_remaining;
+        self.bytes_remaining = bytes_remaining;
+        Ok(())
     }
-    let mut selects = Vec::new();
-    let mut seen = HashSet::new();
-    let mut node = output;
-    loop {
-        let Some(key) = parent(node) else { return };
-        if !seen.insert(key) {
-            return;
+
+    fn clone_shape(&mut self, shape: &RefreshShape) -> Result<RefreshShape, RefreshLimit> {
+        for name in &shape.names {
+            self.take(1, name.len())?;
         }
-        let Some(p) = nodes.get(key) else { return };
-        node = p;
-        if node["type"] != "Select" {
-            break;
+        Ok(shape.clone())
+    }
+}
+
+/// A lower bound on the columns a refresh can inherit. Incomplete shapes
+/// retain independently proven names; they never authorize guessed Join suffixes.
+#[derive(Clone, Default)]
+struct RefreshShape {
+    names: Vec<String>,
+    complete: bool,
+}
+
+fn visible(field: &Value) -> bool {
+    field["hidden"] != true && !skipped_field(field)
+}
+
+fn nonempty<'a>(field: &'a Value, key: &str) -> Option<&'a str> {
+    field[key].as_str().filter(|name| !name.is_empty())
+}
+
+fn declared_shape(node: &Value, budget: &mut RefreshBudget) -> Result<RefreshShape, RefreshLimit> {
+    let Some(fields) = node["fields"].as_array() else {
+        return Ok(RefreshShape::default());
+    };
+    let mut shape = RefreshShape {
+        names: Vec::new(),
+        complete: true,
+    };
+    for field in fields.iter().filter(|field| visible(field)) {
+        if let Some(name) = nonempty(field, "name") {
+            budget.take(1, name.len())?;
+            shape.names.push(name.to_owned());
+        } else {
+            shape.complete = false;
         }
-        selects.push(node);
+    }
+    Ok(shape)
+}
+
+/// A visible saved entry wins over a hidden mirror of the same binding.
+/// Different visible aliases make only that binding uncertain.
+fn saved_name<'a>(entries: &[&'a Value]) -> Result<Option<&'a str>, ()> {
+    let mut name = None;
+    for field in entries.iter().filter(|field| visible(field)) {
+        let current = nonempty(field, "name").ok_or(())?;
+        match name {
+            Some(previous) if !crate::model::field_eq(previous, current) => return Err(()),
+            None => name = Some(current),
+            _ => {}
+        }
+    }
+    Ok(name)
+}
+
+fn refresh_select(
+    mut shape: RefreshShape,
+    node: &Value,
+    budget: &mut RefreshBudget,
+) -> Result<RefreshShape, RefreshLimit> {
+    if let Some(steps) = node.get("steps") {
+        let Some(steps) = steps.as_array() else {
+            return Ok(RefreshShape::default());
+        };
+        for step in steps {
+            if step["type"] == "AddField" {
+                if let Some(name) = nonempty(&step["addField"], "name") {
+                    if !shape
+                        .names
+                        .iter()
+                        .any(|current| crate::model::field_eq(current, name))
+                    {
+                        budget.take(1, name.len())?;
+                    }
+                }
+            } else if step["type"] == "Refactor" {
+                if let Some(name) = nonempty(&step["refactor"], "rename") {
+                    budget.take(0, name.len())?;
+                }
+            }
+            match evolve_names(&mut shape.names, step) {
+                Ok(true) => {}
+                // The wire executor skips AddField when the name already exists.
+                Err(_) if step["type"] == "AddField" => {}
+                _ => {
+                    shape.names.clear();
+                    shape.complete = false;
+                }
+            }
+        }
     }
     let Some(fields) = node["fields"].as_array() else {
-        return;
+        return Ok(shape);
     };
-    let mut names: Vec<_> = (node["type"] == "Join")
-        .then(|| refreshed_join_names(node, nodes))
-        .flatten()
-        .unwrap_or_else(|| {
-            fields
-                .iter()
-                .filter(|f| !skipped_field(f) && f["hidden"] != true)
-                .filter_map(|f| f["name"].as_str().map(str::to_owned))
-                .collect()
-        });
-    for select in selects.into_iter().rev() {
-        for step in select["steps"].as_array().into_iter().flatten() {
-            if evolve_names(&mut names, step) != Ok(true) {
-                return;
-            }
-        }
-        // Saved aliases and visibility overrides are applied on refresh;
-        // absence from a Select's fields array alone is not a RemoveField.
-        if let Some(fs) = select["fields"].as_array() {
-            let mut overrides = HashMap::new();
-            for f in fs {
-                let Some(name) = f["name"].as_str() else {
-                    continue;
-                };
-                let input = f["inputField"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(name);
-                if overrides
-                    .insert(
-                        input.to_uppercase(),
-                        (name, f["hidden"] == true || skipped_field(f)),
-                    )
-                    .is_some()
-                {
-                    return; // ambiguous refresh binding
-                }
-            }
-            names.retain_mut(|n| match overrides.get(&n.to_uppercase()) {
-                Some((_, true)) => false,
-                Some((name, false)) => {
-                    *n = (*name).to_owned();
-                    true
-                }
-                None => true,
-            });
+    let mut by_name: HashMap<String, Vec<&Value>> = HashMap::new();
+    let mut by_input: HashMap<String, Vec<&Value>> = HashMap::new();
+    for field in fields {
+        let Some(name) = nonempty(field, "name") else {
+            continue;
+        };
+        by_name.entry(name.to_uppercase()).or_default().push(field);
+        // Computed columns are identified by their post-step name. Their
+        // inputField, if saved, is not a rename of another current column.
+        if !nonempty(field, "exp").is_some_and(|exp| !exp.trim().is_empty()) {
+            let input = nonempty(field, "inputField").unwrap_or(name);
+            by_input
+                .entry(input.to_uppercase())
+                .or_default()
+                .push(field);
         }
     }
-    let inputs: HashSet<_> = contract
-        .iter()
-        .filter_map(|f| {
-            f["inputField"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or(f["name"].as_str())
+    let mut renamed = Vec::with_capacity(shape.names.len());
+    for mut name in shape.names.drain(..) {
+        let key = name.to_uppercase();
+        // Refactor has already evolved the name. Applying its old inputField
+        // again would confuse a newly added column that reuses the old name.
+        let entries = by_name.get(&key).or_else(|| by_input.get(&key));
+        match entries.map(|entries| saved_name(entries)) {
+            None => renamed.push(name),
+            Some(Ok(Some(saved))) => {
+                if name != saved {
+                    budget.take(0, saved.len())?;
+                    name = saved.to_owned();
+                }
+                renamed.push(name);
+            }
+            Some(Ok(None)) => {}
+            Some(Err(())) => shape.complete = false,
+        }
+    }
+    shape.names = renamed;
+    Ok(shape)
+}
+
+fn left_full_join(node: &Value) -> bool {
+    let Some(inputs) = node["inputNodes"].as_array() else {
+        return false;
+    };
+    let Some(conditions) = node["joinConditions"].as_array() else {
+        return false;
+    };
+    inputs.len() >= 2
+        && conditions.len() + 1 == inputs.len()
+        && conditions.iter().all(|condition| {
+            matches!(
+                condition["joinType"].as_str(),
+                Some("LeftJoin" | "FullJoin")
+            )
         })
-        .map(str::to_uppercase)
-        .collect();
-    let extra: Vec<_> = names
+}
+
+fn join_binding(field: &Value) -> Option<(String, String)> {
+    let input = nonempty(field, "inputField").or_else(|| nonempty(field, "name"))?;
+    // As in check_direct_inputs, a qualified reference identifies the actual
+    // predecessor even when a stale inputNode is also present.
+    let (alias, name) = parse_qualified(input)
+        .or_else(|| Some((nonempty(field, "inputNode")?.to_owned(), input.to_owned())))?;
+    Some((alias.to_uppercase(), name.to_uppercase()))
+}
+
+fn allocate_join_name(
+    base: &str,
+    used: &mut HashSet<String>,
+    uncertain: &HashSet<String>,
+    next_suffix: &mut HashMap<String, usize>,
+    budget: &mut RefreshBudget,
+) -> Result<Option<String>, RefreshLimit> {
+    let folded = base.to_uppercase();
+    if uncertain.contains(&folded) {
+        return Ok(None);
+    }
+    if used.insert(folded.clone()) {
+        budget.take(1, base.len())?;
+        return Ok(Some(base.to_owned()));
+    }
+    let suffix = next_suffix.entry(folded).or_insert(1);
+    loop {
+        let digits = suffix.ilog10() as usize + 1;
+        budget.take(0, base.len().checked_add(digits + 2).ok_or(RefreshLimit)?)?;
+        let name = format!("{base}({suffix})");
+        let folded = name.to_uppercase();
+        if uncertain.contains(&folded) {
+            return Ok(None);
+        }
+        *suffix += 1;
+        if used.insert(folded) {
+            budget.take(1, 0)?;
+            return Ok(Some(name));
+        }
+    }
+}
+
+fn refresh_join(
+    node: &Value,
+    nodes: &serde_json::Map<String, Value>,
+    cache: &HashMap<String, RefreshShape>,
+    budget: &mut RefreshBudget,
+) -> Result<RefreshShape, RefreshLimit> {
+    let Some(inputs) = node["inputNodes"].as_array() else {
+        return Ok(RefreshShape::default());
+    };
+    let mut input_keys = HashSet::new();
+    let mut aliases = HashSet::new();
+    for input in inputs {
+        let Some(key) = input.as_str() else {
+            return Ok(RefreshShape::default());
+        };
+        let Some(parent) = nodes.get(key) else {
+            return Ok(RefreshShape::default());
+        };
+        if !input_keys.insert(key)
+            || !aliases.insert(nonempty(parent, "alias").unwrap_or(key).to_uppercase())
+        {
+            // The same runtime alias cannot distinguish two input roles.
+            return Ok(RefreshShape::default());
+        }
+    }
+    let mut bindings: HashMap<(String, String), Vec<&Value>> = HashMap::new();
+    for field in node["fields"].as_array().into_iter().flatten() {
+        if let Some(binding) = join_binding(field) {
+            bindings.entry(binding).or_default().push(field);
+        }
+    }
+    let inputs_complete = inputs.iter().all(|key| {
+        key.as_str()
+            .and_then(|key| cache.get(key))
+            .is_some_and(|shape| shape.complete)
+    });
+    let mut shape = RefreshShape {
+        names: Vec::new(),
+        complete: inputs_complete,
+    };
+    let mut used = HashSet::new();
+    let mut uncertain = HashSet::new();
+    let mut next_suffix = HashMap::new();
+    // Reserve possible names of ambiguous saved bindings. A later unrelated
+    // basename remains provable; allocation touching one of these names stops.
+    for entries in bindings.values() {
+        if saved_name(entries).is_err() {
+            uncertain.extend(
+                entries
+                    .iter()
+                    .filter_map(|field| nonempty(field, "name"))
+                    .map(str::to_uppercase),
+            );
+        }
+    }
+    for key in inputs {
+        let Some(key) = key.as_str() else {
+            shape.complete = false;
+            continue;
+        };
+        let Some(input) = nodes.get(key) else {
+            shape.complete = false;
+            continue;
+        };
+        let Some(parent) = cache.get(key) else {
+            shape.complete = false;
+            continue;
+        };
+        let alias = nonempty(input, "alias").unwrap_or(key).to_uppercase();
+        for name in &parent.names {
+            if let Some(entries) = bindings.get(&(alias.clone(), name.to_uppercase())) {
+                match saved_name(entries) {
+                    Ok(saved) => {
+                        let display = saved
+                            .or_else(|| entries.first().and_then(|field| nonempty(field, "name")))
+                            .unwrap_or(name);
+                        let folded = display.to_uppercase();
+                        if !used.insert(folded.clone()) || uncertain.contains(&folded) {
+                            uncertain.insert(folded);
+                            shape.complete = false;
+                        } else if saved.is_some() {
+                            budget.take(1, display.len())?;
+                            shape.names.push(display.to_owned());
+                        }
+                    }
+                    Err(()) => shape.complete = false,
+                }
+            } else if inputs_complete {
+                if let Some(display) =
+                    allocate_join_name(name, &mut used, &uncertain, &mut next_suffix, budget)?
+                {
+                    shape.names.push(display);
+                } else {
+                    shape.complete = false;
+                }
+            }
+            // An incomplete predecessor may contribute other names, so an
+            // unbound column's generated suffix cannot be proved here.
+        }
+    }
+    shape
+        .names
+        .retain(|name| !uncertain.contains(&name.to_uppercase()));
+    Ok(shape)
+}
+
+/// Compute each relevant ancestor once. Cycles, unknown shapes and opaque
+/// steps cannot turn saved Select fields into an executable projection.
+fn refresh_shape(
+    nodes: &serde_json::Map<String, Value>,
+    start: &str,
+) -> Result<RefreshShape, RefreshLimit> {
+    // Bound both retained layouts and expansion work. A compact shared DAG
+    // can still have exponential width even though traversal is iterative.
+    let mut budget = RefreshBudget {
+        fields_remaining: REFRESH_FIELD_BUDGET,
+        bytes_remaining: REFRESH_NAME_BYTES_BUDGET,
+    };
+    let mut cache: HashMap<String, RefreshShape> = HashMap::new();
+    let mut active = HashSet::new();
+    let mut stack = vec![(start.to_owned(), false)];
+    while let Some((key, exit)) = stack.pop() {
+        if exit {
+            active.remove(&key);
+            if cache.contains_key(&key) {
+                continue;
+            }
+            let Some(node) = nodes.get(&key) else {
+                continue;
+            };
+            let shape = if node["type"] == "Select" {
+                let parent = node["inputNodes"].as_array().and_then(|inputs| {
+                    let [parent] = inputs.as_slice() else {
+                        return None;
+                    };
+                    cache.get(parent.as_str()?)
+                });
+                let shape = match parent {
+                    Some(parent) => budget.clone_shape(parent)?,
+                    None => RefreshShape::default(),
+                };
+                refresh_select(shape, node, &mut budget)?
+            } else if node["type"] == "Join" && left_full_join(node) {
+                refresh_join(node, nodes, &cache, &mut budget)?
+            } else {
+                declared_shape(node, &mut budget)?
+            };
+            cache.insert(key, shape);
+            continue;
+        }
+        if cache.contains_key(&key) {
+            continue;
+        }
+        if !active.insert(key.clone()) {
+            cache.insert(key, RefreshShape::default());
+            continue;
+        }
+        let Some(node) = nodes.get(&key) else {
+            active.remove(&key);
+            cache.insert(key, RefreshShape::default());
+            continue;
+        };
+        stack.push((key.clone(), true));
+        if node["type"] == "Select" || (node["type"] == "Join" && left_full_join(node)) {
+            for parent in node["inputNodes"].as_array().into_iter().flatten().rev() {
+                if let Some(parent) = parent.as_str() {
+                    stack.push((parent.to_owned(), false));
+                }
+            }
+        }
+    }
+    Ok(cache.remove(start).unwrap_or_default())
+}
+
+/// Top-level partitions are the model's output contract. A folder is never
+/// a field, even if a designer saved stray field-like attributes on it.
+fn refresh_contract(tbl: &Value) -> Option<HashSet<String>> {
+    let mut stack = Vec::new();
+    let mut present = false;
+    for key in ["dimensions", "measures"] {
+        if let Some(value) = tbl.get(key) {
+            present = true;
+            if !value.is_array() {
+                return None;
+            }
+            stack.push(value);
+        }
+    }
+    if !present {
+        return None;
+    }
+    let mut inputs = HashSet::new();
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::Array(values) => stack.extend(values.iter().rev()),
+            Value::Object(object) => {
+                let mut container = object.get("isFolder").and_then(Value::as_bool) == Some(true)
+                    || object.get("isHierarchy").and_then(Value::as_bool) == Some(true);
+                for key in PARTITION_CONTAINERS {
+                    if let Some(child) = object.get(key).filter(|child| child.is_array()) {
+                        container = true;
+                        stack.push(child);
+                    }
+                }
+                if !container && !skipped_field(value) && looks_like_field(object) {
+                    if let Some(input) =
+                        nonempty(value, "inputField").or_else(|| nonempty(value, "name"))
+                    {
+                        inputs.insert(input.to_uppercase());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(inputs)
+}
+
+fn check_refresh_inputs(
+    diags: &mut Vec<Diag>,
+    tbl: &Value,
+    nodes: &serde_json::Map<String, Value>,
+    output: &Value,
+) {
+    let Some(contract) = refresh_contract(tbl) else {
+        return;
+    };
+    let Some(inputs) = output["inputNodes"].as_array() else {
+        return;
+    };
+    let [input] = inputs.as_slice() else { return };
+    let Some(input) = input.as_str() else { return };
+    let shape = match refresh_shape(nodes, input) {
+        Ok(shape) => shape,
+        Err(RefreshLimit) => {
+            diags.push(warn(
+                "/dataFlow/nodes/default/fields".into(),
+                "output.refresh.limit",
+                "tblgen offline Output refresh inference budget",
+                format!("Offline refresh inference exceeded its cumulative budget of {REFRESH_FIELD_BUDGET} field names or {REFRESH_NAME_BYTES_BUDGET} name bytes (16 MiB); the output refresh risk remains unverified, so absence of output.refresh.passthrough is not evidence of a safe projection"),
+            ));
+            return;
+        }
+    };
+    let extra: Vec<_> = shape
+        .names
         .into_iter()
-        .filter(|n| !inputs.contains(&n.to_uppercase()))
+        .filter(|name| !contract.contains(&name.to_uppercase()))
         .collect();
     if !extra.is_empty() {
         diags.push(warn(
             "/dataFlow/nodes/default/fields".into(),
             "output.refresh.passthrough",
             "web/static-file/dw/dataflow/nodeimpl.ts Output.BuilderContributor#getFields",
-            format!("Designer refresh can carry unbound predecessor fields into Output: {extra:?}; these are logical names, not original-field labels or evidence of physical table columns"),
+            format!("Offline refresh inference found predecessor fields outside the top-level output contract: {extra:?}; these are logical names, not original-field labels or evidence of physical table columns"),
         ));
     }
 }
@@ -290,14 +605,14 @@ pub(super) fn check_output_partition(
     {
         return;
     }
+    if def["type"] == "Output" {
+        check_refresh_inputs(diags, tbl, nodes_obj, def);
+    }
     let Some(farr) = def.get("fields").and_then(Value::as_array) else {
         return;
     };
     if farr.is_empty() {
         return;
-    }
-    if def["type"] == "Output" {
-        check_refresh_inputs(diags, nodes_obj, def, farr);
     }
     let mut dim_names = PartitionNames::default();
     let mut meas_names = PartitionNames::default();
@@ -508,6 +823,33 @@ fn check_dbfield_entry(diags: &mut Vec<Diag>, v: &Value, base: &str, idx: usize)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn refresh_budget_checks_both_resources_before_cloning() {
+        let shape = super::RefreshShape {
+            names: vec!["酒店".to_owned()],
+            complete: true,
+        };
+        let mut bytes_short = super::RefreshBudget {
+            fields_remaining: 2,
+            bytes_remaining: 5,
+        };
+        assert!(bytes_short.clone_shape(&shape).is_err());
+        assert_eq!(bytes_short.fields_remaining, 2);
+        assert_eq!(bytes_short.bytes_remaining, 5);
+        let mut fields_short = super::RefreshBudget {
+            fields_remaining: 0,
+            bytes_remaining: 6,
+        };
+        assert!(fields_short.clone_shape(&shape).is_err());
+        assert_eq!(fields_short.bytes_remaining, 6);
+        let mut exact = super::RefreshBudget {
+            fields_remaining: 1,
+            bytes_remaining: 6,
+        };
+        assert_eq!(exact.clone_shape(&shape).unwrap().names, shape.names);
+        assert_eq!((exact.fields_remaining, exact.bytes_remaining), (0, 0));
+    }
+
     use super::check_output_partition;
     use serde_json::json;
 

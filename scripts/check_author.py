@@ -18,6 +18,7 @@ GATES = (
     "test_author_unpivot_rows.py",
     "test_author_preview_results.py",
     "test_author_row_oracle.py",
+    "test_author_output_refresh.py",
     "test_author_schema.py",
     "test_check_permissions.py",
     "test_hotel_preview_results.py",
