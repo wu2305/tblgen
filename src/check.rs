@@ -897,7 +897,7 @@ fn check_arity_and_type_rules(
                     true,
                 );
             }
-            "Union" => check_union(diags, node, &base, infos, n),
+            "Union" => check_union(diags, node, &base, infos, nodes_obj, &info.inputs),
             "Agg" => agg::check_agg(diags, nodes_obj, key, node, &base, &info.inputs),
             "RowToCol" | "ColToRow" | "Snapshot" | "Update" => {
                 if n == 0 {
@@ -1231,7 +1231,8 @@ fn check_union(
     node: &Value,
     base: &str,
     infos: &HashMap<String, NodeInfo>,
-    n_inputs: usize,
+    nodes: &serde_json::Map<String, Value>,
+    input_keys: &[String],
 ) {
     if let Some(ut) = node.get("unionType") {
         match ut {
@@ -1270,15 +1271,6 @@ fn check_union(
     };
     // input aliases in inputNodes order: loadUnionMap keys each row on the
     // FIRST non-empty value, qualified by that input's alias.
-    let input_keys: Vec<String> = node
-        .get("inputNodes")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
     let aliases: Vec<String> = input_keys
         .iter()
         .map(|k| {
@@ -1288,7 +1280,33 @@ fn check_union(
                 .unwrap_or_else(|| k.clone())
         })
         .collect();
-    let mut keys: HashSet<String> = HashSet::new();
+    // A folded name can prove membership even if distinct upstream fields
+    // share it. Only a unique binding can prove the mapped character width.
+    let input_fields: Vec<_> = input_keys
+        .iter()
+        .map(|key| {
+            let mut fields = HashMap::new();
+            if infos
+                .get(key)
+                .is_some_and(|info| info.field_names.is_some())
+            {
+                for field in nodes[key]["fields"].as_array().into_iter().flatten() {
+                    if let Some(name) = field["name"].as_str() {
+                        fields
+                            .entry(name.to_uppercase())
+                            .and_modify(|binding| *binding = None)
+                            .or_insert(Some(field));
+                    }
+                }
+            }
+            fields
+        })
+        .collect();
+    let input_count = input_keys.len();
+    let inputs_well_formed = node["inputNodes"]
+        .as_array()
+        .is_some_and(|a| a.len() == input_count);
+    let mut widths = HashMap::new();
     for (i, item) in arr.iter().enumerate() {
         let ipath = format!("{}/unionMapArray/{}", base, i);
         let Some(row) = item.as_object() else {
@@ -1324,7 +1342,7 @@ fn check_union(
                 continue;
             }
         };
-        if let Some(message) = union_row_width_error(i, values.len(), n_inputs) {
+        if let Some(message) = union_row_width_error(i, values.len(), input_count) {
             diags.push(err(
                 format!("{}/values", ipath),
                 UNION_MAP_KEY_RULE,
@@ -1337,6 +1355,12 @@ fn check_union(
             ));
         }
         let mut anchor: Option<(usize, String)> = None;
+        let mut contributors = Vec::new();
+        // Only canonical visibility can establish the character width. Legacy
+        // wire rows may carry a value that the loader coerces (e.g. "false").
+        let mut well_formed = inputs_well_formed
+            && values.len() == input_count
+            && row.get("visible").is_none_or(Value::is_boolean);
         for (vi, v) in values.iter().enumerate() {
             match v {
                 Value::String(s) => {
@@ -1344,59 +1368,61 @@ fn check_union(
                         if anchor.is_none() {
                             anchor = Some((vi, s.clone()));
                         }
-                        if let Some(input_key) = input_keys.get(vi) {
-                            if let Some(names) = infos
-                                .get(input_key)
-                                .and_then(|info| info.field_names.as_ref())
-                                .filter(|names| !names.is_empty())
-                            {
-                                if !names.iter().any(|name| field_eq(name, s)) {
-                                    diags.push(err(
-                                        format!("{}/values/{}", ipath, vi),
-                                        "union.mapinput",
-                                        &src(
-                                            cite::UNION_NODE,
-                                            "56",
-                                            "DwDataFlowNodeContributor_union#loadUnionMap",
-                                        ),
-                                        format!(
-                                            "unionMapArray value {:?} does not resolve to a field of input {:?}",
-                                            s, input_key
-                                        ),
-                                    ));
-                                }
-                            }
+                        let fields = input_fields.get(vi);
+                        let binding = fields.and_then(|names| names.get(&s.to_uppercase()));
+                        contributors.push(binding.copied().flatten());
+                        if binding.is_none() && fields.is_some_and(|names| !names.is_empty()) {
+                            diags.push(err(
+                                format!("{}/values/{}", ipath, vi),
+                                "union.mapinput",
+                                &src(cite::UNION_NODE, "56", "DwDataFlowNodeContributor_union#loadUnionMap"),
+                                format!("unionMapArray value {:?} does not resolve to a field of input {:?}", s, input_keys[vi]),
+                            ));
                         }
                     }
                 }
                 Value::Null => {}
-                _ => diags.push(err(
-                    format!("{}/values/{}", ipath, vi),
-                    "structure.unionMap.values",
-                    &src(
-                        cite::UNION_NODE,
-                        "56",
-                        "DwDataFlowNodeContributor_union#loadUnionMap",
-                    ),
-                    "unionMapArray values must be strings or null",
-                )),
+                _ => {
+                    well_formed = false;
+                    diags.push(err(
+                        format!("{}/values/{}", ipath, vi),
+                        "structure.unionMap.values",
+                        &src(
+                            cite::UNION_NODE,
+                            "56",
+                            "DwDataFlowNodeContributor_union#loadUnionMap",
+                        ),
+                        "unionMapArray values must be strings or null",
+                    ));
+                }
             }
         }
         if let Some((vi, val)) = anchor {
             let a = aliases.get(vi).cloned().unwrap_or_default();
             let key =
                 format!("[{}].[{}]", a.replace(']', "]]"), val.replace(']', "]]")).to_uppercase();
-            if !keys.insert(key.clone()) {
-                diags.push(err(
-                    format!("{}/unionMapArray/{}", base, i),
-                    "union.mapkey",
-                    &src(
-                        cite::UNION_NODE,
-                        "56",
-                        "DwDataFlowNodeContributor_union#loadUnionMap",
-                    ),
-                    format!("duplicate union map key {:?}", key),
-                ));
+            let width = if well_formed {
+                union_character_length(contributors.into_iter())
+            } else {
+                None
+            };
+            match widths.entry(key) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(width);
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    entry.insert(None);
+                    diags.push(err(
+                        format!("{}/unionMapArray/{}", base, i),
+                        "union.mapkey",
+                        &src(
+                            cite::UNION_NODE,
+                            "56",
+                            "DwDataFlowNodeContributor_union#loadUnionMap",
+                        ),
+                        format!("duplicate union map key {:?}", entry.key()),
+                    ));
+                }
             }
         }
     }
@@ -1440,7 +1466,7 @@ fn check_union(
                 }
                 _ => eff.to_uppercase(),
             };
-            if !keys.contains(&candidate) {
+            let Some(mapped_width) = widths.get(&candidate) else {
                 diags.push(err(
                     format!("{}/fields/{}/inputField", base, fi),
                     "union.mapkey",
@@ -1456,6 +1482,20 @@ fn check_union(
                     ),
                 ));
                 continue;
+            };
+            // A saved field may intentionally narrow the contract. Report that
+            // choice at the output without changing the declaration.
+            if !computed && f["dataType"] == "C" {
+                if let (Some(declared), Some(mapped)) = (f["length"].as_u64(), mapped_width) {
+                    if declared > 0 && declared < *mapped {
+                        diags.push(warn(
+                            format!("{}/fields/{}/length", base, fi),
+                            "union.length.narrow",
+                            &src(cite::NODEIMPL_TS, "3152", "Union.BuilderContributor#getFields"),
+                            format!("Union declares character length {declared}, but this mapping includes an input of length {mapped}"),
+                        ));
+                    }
+                }
             }
             // two visible noncomputed fields resolving to the same map key
             // would ambiguously project one runtime column
