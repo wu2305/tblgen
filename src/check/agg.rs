@@ -98,12 +98,35 @@ fn input_candidates(f: &Value) -> Vec<(&'static str, String)> {
     candidates
 }
 
-fn upstream_exact_names(node: &Value) -> Option<HashSet<String>> {
+fn upstream_exact_names(node: &Value) -> Option<HashSet<&str>> {
     object_array(node, "fields")?
         .iter()
         .filter(|f| !skipped_field(f))
-        .map(|f| field_name(f).map(str::to_owned))
+        .map(field_name)
         .collect()
+}
+
+/// A qualified group may use groupFieldsMap. For literal groups, compare
+/// retained projections against known upstream names using platform case folding.
+fn unprojected_groups<'a>(
+    groups: &'a HashSet<String>,
+    upstream: &'a HashSet<String>,
+    fields: &[Value],
+) -> HashSet<&'a str> {
+    let mut missing: HashSet<_> = groups
+        .intersection(upstream)
+        .filter(|name| !name.contains("].["))
+        .map(String::as_str)
+        .collect();
+    for field in fields {
+        if missing.is_empty() {
+            break;
+        }
+        if let Some(name) = field_name(field).filter(|_| !skipped_field(field)) {
+            missing.remove(name.to_uppercase().as_str());
+        }
+    }
+    missing
 }
 
 /// Report aggregate result and ordered input-conversion risks from primary
@@ -218,7 +241,11 @@ pub(super) fn check_agg(
             .map(|name| name.to_uppercase())
             .collect::<HashSet<_>>()
     });
-    let upstream_known = pred_fields.as_ref().is_some_and(|s| !s.is_empty());
+    let known_names = pred_exact_fields
+        .as_ref()
+        .zip(pred_fields.as_ref())
+        .filter(|(names, _)| !names.is_empty());
+    let upstream_known = known_names.is_some();
 
     let group_set: HashSet<String> = node
         .get("groupFields")
@@ -236,29 +263,25 @@ pub(super) fn check_agg(
         if let (Some(names), Some(groups)) =
             (pred_fields.as_ref(), object_array(node, "groupFields"))
         {
-            for (i, group) in groups.iter().enumerate() {
-                let Some(group) = group.as_str().filter(|s| java_nonblank(s)) else {
-                    continue;
-                };
-                // Qualified expressions can use groupFieldsMap. Only literal
-                // references to known upstream names are established here.
-                if group.contains("].[")
-                    || !names.contains(&group.to_uppercase())
-                    || fields.iter().any(|f| {
-                        !skipped_field(f) && field_name(f).is_some_and(|name| field_eq(name, group))
-                    })
-                {
-                    continue;
+            let missing = unprojected_groups(&group_set, names, fields);
+            if !missing.is_empty() {
+                for (i, group) in groups.iter().enumerate() {
+                    let Some(group) = group.as_str() else {
+                        continue;
+                    };
+                    if !missing.contains(group.to_uppercase().as_str()) {
+                        continue;
+                    }
+                    diags.push(warn(
+                        format!("{}/groupFields/{}", base, i),
+                        "agg.groupby.unprojected",
+                        &source,
+                        format!(
+                            "Agg node {:?} groups by known upstream field {:?} without a corresponding primary field projection; a refresh may add it as a visible grouping column. Verify saved grouping projections and empty-input results before relying on an unprojected global-aggregation marker",
+                            node_key, group
+                        ),
+                    ));
                 }
-                diags.push(warn(
-                    format!("{}/groupFields/{}", base, i),
-                    "agg.groupby.unprojected",
-                    &source,
-                    format!(
-                        "Agg node {:?} groups by known upstream field {:?} without a corresponding primary field projection; a refresh may add it as a visible grouping column. Verify saved grouping projections and empty-input results before relying on an unprojected global-aggregation marker",
-                        node_key, group
-                    ),
-                ));
             }
         }
         if group_set.is_empty()
@@ -300,13 +323,13 @@ pub(super) fn check_agg(
             if !group_set.is_empty()
                 && matches!(nonblank_str(f, "aggType"), Some("COUNT" | "DISTINCTCOUNT"))
             {
-                if let Some(names) = pred_exact_fields.as_ref().filter(|names| !names.is_empty()) {
+                if let Some((names, folded_names)) = known_names {
                     let binding = loaded_input(f);
                     if !binding.is_some_and(|(_, input)| names.contains(input)) {
                         count_input_invalid = true;
                         let (attribute, detail) = match binding {
                             Some((attribute, input))
-                                if names.iter().any(|name| field_eq(name, input)) =>
+                                if folded_names.contains(&input.to_uppercase()) =>
                             {
                                 (
                                     attribute,

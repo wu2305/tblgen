@@ -809,6 +809,7 @@ fn agg_count_original_input_lookup_requires_exact_names_despite_conversion_fallb
     for function in ["COUNT", "DISTINCTCOUNT"] {
         for change in [
             "case",
+            "unicode_case",
             "physical",
             "qualified",
             "blank_direct",
@@ -818,10 +819,13 @@ fn agg_count_original_input_lookup_requires_exact_names_despite_conversion_fallb
             let nodes = &mut wire["dataFlow"]["nodes"];
             if change == "qualified" {
                 nodes["src"]["fields"][1]["name"] = json!("[src].[text_key]");
+            } else if change == "unicode_case" {
+                nodes["src"]["fields"][1]["name"] = json!("Straße");
             }
             let field = &mut nodes["agg"]["fields"][1];
             match change {
                 "case" => field["inputField"] = json!("TEXT_KEY"),
+                "unicode_case" => field["inputField"] = json!("STRASSE"),
                 "physical" => {
                     field["inputField"] = json!("missing");
                     field["dbfield"] = json!("text_key");
@@ -850,13 +854,15 @@ fn agg_count_original_input_lookup_requires_exact_names_despite_conversion_fallb
                 }
             );
             assert!(
-                ds[0].message.contains(if change == "case" {
-                    "differs in case"
-                } else if change == "blank_expression" {
-                    "no inputField"
-                } else {
-                    "is not an upstream logical name"
-                }),
+                ds[0]
+                    .message
+                    .contains(if matches!(change, "case" | "unicode_case") {
+                        "differs in case"
+                    } else if change == "blank_expression" {
+                        "no inputField"
+                    } else {
+                        "is not an upstream logical name"
+                    }),
                 "{ds:?}"
             );
         }
@@ -976,6 +982,28 @@ fn agg_unprojected_group_risk_requires_a_known_literal_upstream_reference() {
         "{:?}",
         validate_spec(&projected)
     );
+}
+
+#[test]
+fn agg_unprojected_groups_preserve_occurrences_and_retained_unicode_projections() {
+    let mut wire = agg_wire("Straße", "Straße", false);
+    wire["dataFlow"]["nodes"]["wk"]["groupFields"] = json!(["HELPER", "STRASSE", "helper", "JYS"]);
+    wire["dataFlow"]["nodes"]["wk"]["fields"][0]["invalid"] = json!(true);
+    for (restored, expected) in [(false, vec![0, 1, 2, 3]), (true, vec![0, 2, 3])] {
+        wire["dataFlow"]["nodes"]["wk"]["fields"][0]["isOriginalFieldInvalid"] = json!(restored);
+        let paths: Vec<_> = check(&wire)
+            .into_iter()
+            .filter(|d| d.rule == "warn.agg.groupby.unprojected")
+            .map(|d| d.path)
+            .collect();
+        assert_eq!(
+            paths,
+            expected
+                .iter()
+                .map(|index| format!("/dataFlow/nodes/wk/groupFields/{index}"))
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 #[test]

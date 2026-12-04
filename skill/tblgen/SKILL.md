@@ -193,6 +193,10 @@ Path("model.spec.json").write_text(json.dumps(spec, ensure_ascii=False, indent=2
 
 ## 存量模型的编辑边界
 
+有对应的 `.author.json` 时，直接在作者稿中调整加工步骤或输出合同，再用 `author gen` 生成模型。编译器会生成字段的本地编辑记录。
+
+`decompile` 用于读取已有模型，也可在只有 `.tbl` 时取得可编辑的规格。
+
 ```bash
 python3 "$RUN" decompile existing.tbl -o existing.spec.json
 ```
@@ -209,6 +213,8 @@ python3 "$RUN" decompile existing.tbl -o existing.spec.json
 工具只对有依据的保存表示生成有限提示；字段冲突或未知结构仍会回退。不要为提高 typed 比例删除原数据、忽略回退诊断，或重写一份缺少原模型属性的 spec。需要字段传播却遇到不透明部分时，获取源声明并重建可验证部分，或使用设计器。
 
 `wire` 保留的是字段数组省略、空数组、冗余计数等保存形式；`fieldOmissions` 只有在新推导值仍等于记录的 guard 时才省略对应属性。不要手工复制旧字段数组覆盖新推导。修改计算步骤后，显式 `fields` 投影也要同步；需要自动重新推导时移除该节点不再适用的显式投影，再检查生成结果。
+
+手工编辑 typed 投影时，检查同一字段的 `modifiedInfo`。设计器刷新会重放其中已有的设置。例如要把 Output 字段改名为 `订单数`，若 `modifiedInfo.name` 仍指定旧名，把该项也改为 `订单数`，保留其他局部设置。只改 `name` 也可能通过 `gen` 和 `check`。生成后在设计器中刷新并保存，核对该字段及其下游输出。无法执行时，在交付中注明保存结果待验证。
 
 部分设计器模型把计算列、宽转长列的出生节点写为 `originalNode`。反解可为 Output 推导出 `originPolicy: "creation"`，仅从直接 typed 前驱的 Select/AddField 或 ColToRow headers 证明出生位置，不把表达式的依赖误写成物理源血缘。节点别名或创建字段改名后重新推导；无法证明的来源仍回退。普通规格的默认血缘规则不变，不要为压过冲突随意开启此策略。
 

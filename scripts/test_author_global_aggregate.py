@@ -55,7 +55,8 @@ FIELDS = [integer("id"), integer("amount", measure=True),
           {"name": "text", "dbfield": "text", "dataType": "C", "length": 32, "isDimension": True},
           integer("author_s1_operand0"), integer("author_s2_global")]
 DATA = [(1, 2, None, 101, 201), (2, 3, "", 102, 202),
-        (3, None, "x", 103, 203), (4, 0, "x", 104, 204)]
+        (3, None, "x", 103, 203), (4, 0, "x", 104, 204),
+        (5, None, "x", 105, 205)]
 MULTI = [metric("SUM", "amount", "total"), metric("COUNT", "amount", "present"),
          metric("COUNT", "amount", "again")]
 MULTI_OUTPUT = [sum_output("total"), count_output("present"), count_output("again")]
@@ -186,11 +187,15 @@ class GlobalAggregate(unittest.TestCase):
                 refresh(wire, inputs)
 
     def test_character_count_preserves_null_empty_string_and_duplicate_semantics(self):
-        doc = self.document([global_step([metric("COUNT", "text", "nonnull")])],
-                            [count_output("nonnull")])
+        doc = self.document([global_step([metric("COUNT", "text", "nonnull"),
+                                         metric("COUNT", "amount", "amount_present"),
+                                         metric("COUNT", "id", "row_count")])],
+                            [count_output("nonnull"), count_output("amount_present"),
+                             count_output("row_count")])
         wire, _ = self.compile(doc, "character_count")
-        self.accepted(doc, wire, {"rows": source_table(FIELDS, DATA)}, [(3,)],
-                      "SELECT COUNT(text) AS nonnull FROM rows")
+        self.accepted(doc, wire, {"rows": source_table(FIELDS, DATA)}, [(4, 3, 5)],
+                      "SELECT COUNT(text) AS nonnull, COUNT(amount) AS amount_present, "
+                      "COUNT(id) AS row_count FROM rows")
 
     def test_independent_multi_metrics_empty_and_all_null_inputs(self):
         doc = self.document()
@@ -276,7 +281,7 @@ class GlobalAggregate(unittest.TestCase):
         self.assertNotIn(agg["fields"][0]["name"].upper(), source_names | {public_name.upper()})
         self.assertNotIn(agg["fields"][1]["inputField"].upper(), source_names)
         data = [(*row, 301, 401) for row in DATA]
-        self.accepted(doc, wire, {"colliding": source_table(colliding_fields, data)}, [(3,)],
+        self.accepted(doc, wire, {"colliding": source_table(colliding_fields, data)}, [(4,)],
                       "SELECT COUNT(text) AS author_s1_global__ FROM colliding")
 
     def test_output_local_intent_pins_rename_widening_and_role_separately_from_row_math(self):

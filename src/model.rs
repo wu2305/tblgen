@@ -3,9 +3,9 @@
 //! Registries here are the single source of truth for both the JSON Schema
 //! output (`schema` command) and the validators (`check`/`gen`). Every typed
 //! object is closed; the only escape hatches are the explicit `raw` /
-//! `rawNode` / `rawStep` channels. Field objects carry only the small set of
-//! scalar keys proved to be consumed by the loaders — no arbitrary JSON
-//! payloads, no `children`/hierarchy trees.
+//! `rawNode` / `rawStep` channels. A typed field carries loader-consumed
+//! scalars and an optional `modifiedInfo` object for designer-local edits.
+//! Each supported edit has a scalar value.
 
 use serde_json::Value;
 
