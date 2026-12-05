@@ -17,6 +17,8 @@ mod agg;
 mod lineage;
 mod output;
 mod projection;
+#[cfg(test)]
+mod tracked_names_tests;
 
 /// Per-file check result for the `check` CLI report.
 pub struct CheckReport {

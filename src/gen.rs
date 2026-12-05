@@ -2580,6 +2580,9 @@ fn step_evolve_names(names: &mut Vec<String>, step: &Value) -> bool {
     matches!(evolve_names(names, step), Ok(true))
 }
 
+#[cfg(test)]
+mod name_cache_tests;
+
 /// Resolve a node's output field names when provable (explicit fields,
 /// Output identity clone, or Select step simulation; a rawNode contributes
 /// its verbatim body's `fields` when present). None = unknown.
@@ -5331,3 +5334,6 @@ fn emit_subprocesses(subprocesses: &Map<String, Value>) -> Value {
     }
     Value::Object(out)
 }
+
+#[cfg(test)]
+mod topology_tests;
