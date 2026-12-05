@@ -63,3 +63,43 @@ fn relocation_preserves_source_identity_for_every_declared_role() {
         assert_eq!(error.path, expected_path);
     }
 }
+
+#[test]
+fn project_module_reference_rebinds_when_relocated_across_projects() {
+    use tblgen::project::resolve_reference;
+
+    // BI MetaUtils.resolveDwReferencePath resolves from the model's parent.
+    // MetaUtils.resolveReferencePath folds the module name and expands
+    // USERDATA under the anchor's project. A leading slash preserves the path.
+    let reference = "$uSeRdAtA:/source.tbl";
+    let absolute_reference = "/Origin/data/users/source.tbl";
+    let anchor = "/Origin/data/tables/anchor.tbl";
+    let destination = "/Target/data/tables/output.tbl";
+    assert_eq!(
+        resolve_reference(anchor, reference).as_deref(),
+        Some(absolute_reference)
+    );
+    assert_eq!(
+        resolve_reference(destination, reference).as_deref(),
+        Some("/Target/data/users/source.tbl")
+    );
+    assert_eq!(
+        resolve_reference(destination, absolute_reference).as_deref(),
+        Some(absolute_reference)
+    );
+
+    let projects = TemporaryProject::new();
+    for project in ["Origin", "Target"] {
+        fs::create_dir_all(projects.0.join(project).join("data/tables")).unwrap();
+    }
+    let anchor = projects.0.join(anchor.trim_start_matches('/'));
+    let destination = projects.0.join(destination.trim_start_matches('/'));
+    let stable = json!({"sources": {"source": absolute_reference}});
+    verify_destination(&stable, &anchor, &destination).unwrap();
+
+    let moved = json!({"sources": {"source": reference}});
+    let error = verify_destination(&moved, &anchor, &destination)
+        .expect_err("USERDATA points to a different project after relocation");
+    assert_eq!(error.rule, "author.relocation");
+    assert_eq!(error.path, "/sources/source");
+}

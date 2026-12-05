@@ -41,3 +41,52 @@ fn generated_roundtrip_ignores_timestamps_only_at_node_roots() {
         }
     }
 }
+
+#[test]
+fn generated_roundtrip_preserves_subprocess_last_modify_time() {
+    let field = json!({"name": "x", "dataType": "C", "isDimension": true});
+    let base = generate(&json!({
+        "format": 1,
+        "nodes": [
+            {
+                "key": "source",
+                "type": "FileInput",
+                "config": {"fileName": "input.csv"},
+                "fields": [field.clone()]
+            },
+            {
+                "key": "subprocess",
+                "type": "SubProcess",
+                "config": {"subProcessId": "process"},
+                "fields": [field]
+            },
+            {"key": "default", "type": "Output", "inputs": ["subprocess"]}
+        ],
+        "subProcesses": {
+            "process": {"caption": "Source process", "rootNodeId": "source", "nodeIds": ["source"]}
+        }
+    }))
+    .unwrap();
+
+    // The designer writes this timestamp when the subprocess root changes.
+    let mut expected = base;
+    expected["dataFlow"]["subProcesses"]["process"]["lastModifyTime"] =
+        json!(1_647_314_143_589_u64);
+    let mut saved = expected.clone();
+    saved["dataFlow"]["nodes"]["subprocess"]["lastModifyTime"] = json!(1_647_314_143_590_u64);
+
+    let (spec, diagnostics) = decompile_with_diagnostics(&saved).unwrap();
+    assert!(
+        spec["nodes"].is_array(),
+        "subprocess metadata must still allow generated form: {diagnostics:?}"
+    );
+    assert_eq!(generate(&spec).unwrap(), expected);
+
+    saved["dataFlow"]["nodes"]["subprocess"]["fields"][0]["custom"] = json!(true);
+    let (archive, diagnostics) = decompile_with_diagnostics(&saved).unwrap();
+    assert!(
+        archive["archive"].is_object(),
+        "opaque node with a saved timestamp requires verbatim archival: {diagnostics:?}"
+    );
+    assert_eq!(generate(&archive).unwrap(), saved);
+}

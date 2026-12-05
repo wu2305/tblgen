@@ -1,3 +1,6 @@
+//! This checks tblgen's emitted projection order and spelling. BI 4.20.116
+//! resolves display names in Join.getFields and normalizes physical names
+//! separately in DwTableFieldBuilder.initDbField when initializing fields.
 use serde_json::json;
 use tblgen::generate;
 
