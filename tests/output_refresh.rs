@@ -323,6 +323,26 @@ fn deep_select_chain_is_iterative_and_cycles_do_not_invent_fields() {
 }
 
 #[test]
+fn wide_linear_select_chain_is_charged_once_not_per_node() {
+    // 65 names over 1100 nodes exceeded the 65,536 budget when each Select
+    // cloned its parent's layout, although only one layout is ever live.
+    let names: Vec<String> = (0..64).map(|i| format!("f{i}")).collect();
+    let contract: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut value = model(json!({}), &contract);
+    let mut all = contract.clone();
+    all.push("extra");
+    value["dataFlow"]["nodes"]["src"] = source("src", &all);
+    let mut previous = "src".to_owned();
+    for index in 0..1100 {
+        let key = format!("s{index}");
+        value["dataFlow"]["nodes"][&key] = select(&key, &previous, &contract);
+        previous = key;
+    }
+    value["dataFlow"]["nodes"]["default"] = output(&previous, &contract);
+    assert_extras(&value, &["extra"]);
+}
+
+#[test]
 fn many_equal_join_names_keep_deterministic_suffixes() {
     let mut nodes = Map::new();
     let keys: Vec<_> = (0..64).map(|index| format!("src{index}")).collect();
