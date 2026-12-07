@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use super::err;
-use crate::model::{cite, field_eq, skipped_field, Diag};
+use crate::model::{cite, field_eq, has_exp, skipped_field, Diag};
 
 fn nonempty<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
@@ -20,10 +20,6 @@ fn names(node: &Value) -> HashSet<String> {
 
 fn hidden(f: &Value) -> bool {
     f.get("hidden").and_then(Value::as_bool).unwrap_or(false)
-}
-
-fn has_exp(f: &Value) -> bool {
-    nonempty(f, "exp").is_some_and(|s| !s.trim().is_empty())
 }
 
 fn bracket_token(s: &str, pos: usize) -> Option<(String, usize)> {

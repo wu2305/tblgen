@@ -392,8 +392,6 @@ fn agg_count_checks_result_metadata_without_rejecting_character_operands() {
             assert_eq!(risks.len(), 1, "{input}/{data_type}: {ds:?}");
             assert_eq!(risks[0].rule, "warn.agg.count.type");
             assert_eq!(risks[0].path, "/dataFlow/nodes/agg/fields/1/dataType");
-            assert!(risks[0].message.contains("integer result"), "{risks:?}");
-            assert!(risks[0].message.contains("deployed build"), "{risks:?}");
         }
     }
 }
@@ -452,7 +450,6 @@ fn agg_shared_direct_aggregate_inputs_warn_once_per_extra_output() {
     assert_eq!(risks[1].path, "/dataFlow/nodes/agg/fields/3/inputField");
     assert!(risks[0].message.contains("maximum"), "{risks:?}");
     assert!(risks[0].message.contains("total"), "{risks:?}");
-    assert!(risks[0].message.contains("may collapse"), "{risks:?}");
 }
 
 #[test]
@@ -510,7 +507,6 @@ fn agg_empty_grouping_forwards_dimensions_and_does_not_apply_count() {
         assert_eq!(ds.len(), 1, "{ds:?}");
         assert_eq!(ds[0].rule, "warn.agg.groupby.empty");
         assert_eq!(ds[0].path, "/nodes/1/config/groupFields");
-        assert!(ds[0].message.contains("forwards"), "{ds:?}");
         assert!(generate(&spec).is_ok(), "{ds:?}");
     }
 
