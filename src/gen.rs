@@ -2580,6 +2580,9 @@ fn step_evolve_names(names: &mut Vec<String>, step: &Value) -> bool {
     matches!(evolve_names(names, step), Ok(true))
 }
 
+#[cfg(test)]
+mod name_cache_tests;
+
 /// Resolve a node's output field names when provable (explicit fields,
 /// Output identity clone, or Select step simulation; a rawNode contributes
 /// its verbatim body's `fields` when present). None = unknown.
@@ -3385,19 +3388,23 @@ fn field_match_name(f: &Value) -> &str {
         .unwrap_or("")
 }
 
-/// Per-projection lookup tables for explicit field resolution. Keys are the
-/// same Unicode `to_uppercase()` form `field_eq` compares; the first field
-/// with a folded name wins, exactly like the previous linear scan.
-struct ProjectionLookup {
+struct ProjectionField<'a> {
+    first: &'a Value,
+    unique: bool,
+}
+
+/// Field resolution uses the first case-folded match. Inferring a Union
+/// width additionally requires each mapped name to resolve unambiguously.
+struct ProjectionLookup<'a> {
     aliases: Vec<String>,
     alias_keys: Vec<String>,
     by_alias: HashMap<String, Vec<usize>>,
     all: Vec<usize>,
-    field_maps: Vec<HashMap<String, usize>>,
+    field_maps: Vec<HashMap<String, ProjectionField<'a>>>,
 }
 
-impl ProjectionLookup {
-    fn new(preds: &[&NodeDesc], fields_of: &[&Vec<Value>]) -> Self {
+impl<'a> ProjectionLookup<'a> {
+    fn new(preds: &[&NodeDesc], fields_of: &[&'a Vec<Value>]) -> Self {
         let mut aliases = Vec::with_capacity(preds.len());
         let mut alias_keys = Vec::with_capacity(preds.len());
         let mut by_alias: HashMap<String, Vec<usize>> = HashMap::new();
@@ -3409,10 +3416,16 @@ impl ProjectionLookup {
             aliases.push(alias);
             alias_keys.push(alias_key);
 
-            let mut by_name: HashMap<String, usize> = HashMap::new();
-            for (fi, pf) in fields_of[pi].iter().enumerate() {
+            let mut by_name: HashMap<String, ProjectionField> = HashMap::new();
+            for pf in fields_of[pi] {
                 if let Some(name) = pf.get("name").and_then(Value::as_str) {
-                    by_name.entry(name.to_uppercase()).or_insert(fi);
+                    by_name
+                        .entry(name.to_uppercase())
+                        .and_modify(|entry| entry.unique = false)
+                        .or_insert(ProjectionField {
+                            first: pf,
+                            unique: true,
+                        });
                 }
             }
             field_maps.push(by_name);
@@ -3425,6 +3438,11 @@ impl ProjectionLookup {
             all,
             field_maps,
         }
+    }
+
+    fn unique_field(&self, pos: usize, name: &str) -> Option<&'a Value> {
+        let field = self.field_maps.get(pos)?.get(&name.to_uppercase())?;
+        field.unique.then_some(field.first)
     }
 
     fn candidates(&self, want_node_key: Option<&str>) -> &[usize] {
@@ -3746,8 +3764,8 @@ fn resolve_declared_fields(
         let want_node_key = want_node.map(|s| s.to_uppercase());
         let mut matches: Vec<(usize, &NodeDesc, &Value)> = Vec::new();
         for &pi in lookup.candidates(want_node_key.as_deref()) {
-            if let Some(&fi) = lookup.field_maps[pi].get(&want_key) {
-                matches.push((pi, preds[pi], &fields_of[pi][fi]));
+            if let Some(field) = lookup.field_maps[pi].get(&want_key) {
+                matches.push((pi, preds[pi], field.first));
             }
         }
         match matches.len() {
@@ -4116,10 +4134,9 @@ fn compute_union_fields(
             // looked up in the first input
             let want = field_match_name(df);
             let want_key = want.to_uppercase();
-            let origin = lookup.field_maps[0]
-                .get(&want_key)
-                .and_then(|&fi| fields_of[0].get(fi))
-                .and_then(|pf| field_origin(pf, preds[0], Some(lookup.aliases[0].as_str())));
+            let origin = lookup.field_maps[0].get(&want_key).and_then(|field| {
+                field_origin(field.first, preds[0], Some(lookup.aliases[0].as_str()))
+            });
             let mut m = df.as_object().cloned().unwrap_or_default();
             clear_origin_and_input_node(&mut m);
             m.insert("inputField".into(), Value::String(want.to_string()));
@@ -4178,7 +4195,7 @@ fn compute_union_fields(
                 let r = primary[0];
                 let Some(pf) = lookup.field_maps[r.key_pos]
                     .get(&r.key_field_key)
-                    .and_then(|&fi| fields_of[r.key_pos].get(fi))
+                    .map(|field| field.first)
                 else {
                     return (
                         None,
@@ -4212,14 +4229,27 @@ fn compute_union_fields(
                     preds[r.key_pos],
                     Some(lookup.aliases[r.key_pos].as_str()),
                 );
-                out.push(merge_declared(
+                let mut field = merge_declared(
                     df,
                     pf,
                     r.key_field.as_str(),
                     Some(lookup.aliases[r.key_pos].as_str()),
                     origin,
                     false,
-                ));
+                );
+                if field["dataType"] == "C"
+                    && df.get("length").is_none()
+                    && df.pointer("/modifiedInfo/length").is_none()
+                {
+                    let inputs = r.values.iter().enumerate().filter_map(|(pos, value)| {
+                        let name = value.as_deref().filter(|name| !name.is_empty())?;
+                        Some(lookup.unique_field(pos, name))
+                    });
+                    if let Some(length) = union_character_length(inputs) {
+                        field["length"] = Value::from(length);
+                    }
+                }
+                out.push(field);
             }
             0 => {
                 return (
@@ -5292,3 +5322,6 @@ fn emit_subprocesses(subprocesses: &Map<String, Value>) -> Value {
     }
     Value::Object(out)
 }
+
+#[cfg(test)]
+mod topology_tests;

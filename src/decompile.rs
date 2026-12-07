@@ -6,9 +6,9 @@
 //! (`dataFlow.nodes.*.lastModifyTime` stripped, object order ignored).
 //! Supported saving-style differences become constrained `wire` hints;
 //! field values are still derived by the compiler. Exact normalized match
-//! -> generated form; anything else -> structured archive (with dataFlow)
-//! or `rawTable` (without dataFlow). Archive bodies are verbatim,
-//! timestamps included.
+//! -> generated form. A graph with nonempty node keys and object bodies
+//! can fall back to a verbatim archive, timestamps included. Tables without
+//! a declared or present dataFlow use `rawTable`.
 
 use serde_json::{Map, Value};
 
@@ -79,7 +79,7 @@ pub fn decompile_with_diagnostics(tbl: &Value) -> Result<(Value, Vec<Diag>), Dia
                         Ok(created) => wire = created,
                         Err(e) => {
                             diags.push(candidate_error(e));
-                            return Ok((archive_form(tbl), diags));
+                            return Ok((archive_form(tbl)?, diags));
                         }
                     }
                 }
@@ -106,7 +106,7 @@ pub fn decompile_with_diagnostics(tbl: &Value) -> Result<(Value, Vec<Diag>), Dia
         diags.push(Diag::wire("/dataFlow", "warn.decompile.archive", "",
             "one or more wire values cannot be represented by generated nodes; preserved the complete archive"));
     }
-    Ok((archive_form(tbl), diags))
+    Ok((archive_form(tbl)?, diags))
 }
 
 /// A designer may name the immediate creator of an AddField/pivot column.
@@ -928,7 +928,7 @@ fn subprocess_to_spec(item: &Value) -> Option<Value> {
     Some(Value::Object(m))
 }
 
-fn archive_form(tbl: &Value) -> Value {
+fn archive_form(tbl: &Value) -> Result<Value, Diag> {
     let mut top = tbl.as_object().cloned().unwrap_or_default();
     let flow_val = top.remove("dataFlow").unwrap_or(Value::Null);
     let mut flow = flow_val.as_object().cloned().unwrap_or_default();
@@ -936,6 +936,22 @@ fn archive_form(tbl: &Value) -> Value {
     let mut node_entries = Vec::new();
     if let Some(nobj) = nodes_val.as_object() {
         for (id, body) in nobj {
+            if id.is_empty() {
+                return Err(Diag::wire(
+                    "/dataFlow/nodes/",
+                    "structure.node.key",
+                    "",
+                    "a dataFlow.nodes key must be a non-empty string",
+                ));
+            }
+            if !body.is_object() {
+                return Err(Diag::wire(
+                    format!("/dataFlow/nodes/{}", ptr_escape(id)),
+                    "structure.node",
+                    "",
+                    "node must be an object",
+                ));
+            }
             let mut e = Map::new();
             e.insert("id".into(), Value::String(id.clone()));
             e.insert("body".into(), body.clone());
@@ -949,5 +965,5 @@ fn archive_form(tbl: &Value) -> Value {
     let mut out = Map::new();
     out.insert("format".into(), Value::from(1));
     out.insert("archive".into(), Value::Object(archive));
-    Value::Object(out)
+    Ok(Value::Object(out))
 }

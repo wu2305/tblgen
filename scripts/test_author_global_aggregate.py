@@ -5,7 +5,7 @@ Small integer/string cases have hand-written SQL and explicit expected results.
 SQLite is a row reference, not evidence of SuccBI decimal precision or live
 designer saves. The bounded refresh oracle must refuse filters and joins it
 cannot execute, rather than report those paths as refresh acceptance.
-Output local-intent assertions are a separate emitted-metadata contract: the
+Agg and Output local-intent assertions are a separate emitted-metadata contract: the
 mathematical saved_overrides oracle does not replay designer modifiedInfo edits.
 """
 
@@ -156,15 +156,49 @@ class GlobalAggregate(unittest.TestCase):
                                   ("name", "dataType", "length", "decimal", "isDimension")
                                   if key in expected}
                 expected_edits["hidden"] = False
-                edits = field.get("modifiedInfo")
-                self.assertIsInstance(edits, dict, f"{label}: missing local Output intent")
-                self.assertEqual(set(edits), set(expected_edits), label)
-                for key, value in expected_edits.items():
-                    self.assertIs(type(edits[key]), type(value), f"{label}.modifiedInfo.{key}")
-                    self.assertEqual(edits[key], value, f"{label}.modifiedInfo.{key}")
-                    self.assertIs(type(field[key]), type(value), f"{label}.{key}")
-                    self.assertEqual(field[key], value, f"{label}.{key}")
+                self.require_local_edits(field, expected_edits, label)
                 self.assertEqual(field["dbfield"], expected["dbfield"], label)
+
+    def require_local_edits(self, field, expected, label):
+        edits = field.get("modifiedInfo")
+        self.assertIsInstance(edits, dict, f"{label}: missing modifiedInfo")
+        self.assertEqual(set(edits), set(expected), label)
+        for key, value in expected.items():
+            for actual, path in ((edits, f"{label}.modifiedInfo"), (field, label)):
+                self.assertIs(type(actual.get(key)), type(value), f"{path}.{key}")
+                self.assertEqual(actual[key], value, f"{path}.{key}")
+
+    def test_global_count_and_decimal_sum_keep_local_intent_in_fields_and_measures(self):
+        price = {"name": "price", "dbfield": "price", "dataType": "N", "length": 16,
+                 "decimal": 3, "isDimension": False}
+        self.write_source("prices", [FIELDS[2], price])
+        doc = self.document([global_step([metric("COUNT", "text", "present"),
+                                          metric("SUM", "price", "total")])],
+                            [count_output("present"), {**sum_output("total"), "length": 16, "decimal": 3}])
+        doc["sources"]["rows"] = "prices.tbl"
+        wire, _ = self.compile(doc, "global_metric_intent")
+        agg, = [node for node in wire["dataFlow"]["nodes"].values() if node["type"] == "Agg"]
+        # Expectations come from the authored metric functions and source precision.
+        contracts = [
+            {"name": "present", "aggType": "COUNT", "hidden": False, "dataType": "I",
+             "length": 19, "decimal": 0, "isDimension": False},
+            {"name": "total", "aggType": "SUM", "hidden": False, "dataType": "N",
+             "length": 16, "decimal": 3, "isDimension": False},
+        ]
+        for label, fields in (("Agg.fields", agg["fields"][1:]), ("Agg.measures", agg["measures"])):
+            self.assertEqual([f["name"] for f in fields], [c["name"] for c in contracts], label)
+            for field, expected in zip(fields, contracts):
+                self.require_local_edits(field, expected, label)
+            for field_index, key, value in ((0, "aggType", "SUM"), (1, "decimal", None),
+                                            (1, "hidden", 0)):
+                with self.subTest(array=label, key=key):
+                    field = copy.deepcopy(fields[field_index])
+                    if value is None:
+                        del field["modifiedInfo"][key]
+                    else:
+                        field["modifiedInfo"][key] = value
+                    with self.assertRaises(AssertionError):
+                        self.require_local_edits(field, contracts[field_index], label)
 
     def wire_result(self, wire, inputs):
         rows = {role: ([{"name": name} for name in table.columns],

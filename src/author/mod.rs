@@ -259,3 +259,6 @@ pub fn compile_with_catalog(
         explain: json!({"authorVersion":1,"sources":snapshot.manifest(),"catalog":catalog.manifest(),"stages":plan.stages,"output":bindings,"properties":properties}),
     })
 }
+
+#[cfg(test)]
+mod expression_properties;

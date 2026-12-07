@@ -136,6 +136,23 @@ pub(crate) fn has_ascii_dbfield(field: &Value) -> bool {
         .is_some_and(|name| !name.trim().is_empty() && name.is_ascii())
 }
 
+/// The maximum known width of a mapped Union character column. Null mapping
+/// cells contribute no value; callers pass None for an unresolved named input.
+pub(crate) fn union_character_length<'a>(
+    fields: impl Iterator<Item = Option<&'a Value>>,
+) -> Option<u64> {
+    let mut widest = None;
+    for field in fields {
+        let field = field?;
+        if field["dataType"] != "C" || field["hidden"] == true || skipped_field(field) {
+            return None;
+        }
+        let length = field["length"].as_u64().filter(|length| *length > 0)?;
+        widest = Some(widest.map_or(length, |previous: u64| previous.max(length)));
+    }
+    widest
+}
+
 pub(crate) const NODE_INPUT_ARITY_RULE: &str = "err.dataflow.node.input";
 
 /// Hard arity constraints also protect field computation, which can index the

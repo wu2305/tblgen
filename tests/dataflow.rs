@@ -666,6 +666,192 @@ fn union_map_first_nonempty_input_wins() {
     assert!(wire_errors(&tbl).is_empty(), "{:?}", wire_errors(&tbl));
 }
 
+fn union_width_spec() -> Value {
+    let mut spec = union_spec(
+        json!([{"values":["P1","Q1"],"visible":true}]),
+        json!([{"name":"combined","dataType":"C","isDimension":true,"inputField":"Q1"}]),
+    );
+    spec["nodes"][0]["fields"][0]["length"] = json!(8);
+    spec["nodes"][1]["fields"][0]["length"] = json!(40);
+    spec
+}
+
+#[test]
+fn mapped_union_infers_maximum_character_length_without_changing_its_lineage() {
+    let mut spec = union_width_spec();
+    let third = json!({"key":"c","type":"FileInput","alias":"c","config":{"fileName":"z.xlsx#S"},
+        "fields":[{"name":"R1","dataType":"C","isDimension":true,"length":72}]});
+    spec["nodes"].as_array_mut().unwrap().push(third);
+    for (inputs, values, expected_len, anchor, key) in [
+        (
+            json!(["a", "b", "c"]),
+            json!(["P1", "Q1", "R1"]),
+            72,
+            "a",
+            "P1",
+        ),
+        (
+            json!(["c", "b", "a"]),
+            json!(["R1", "Q1", "P1"]),
+            72,
+            "c",
+            "R1",
+        ),
+        (
+            json!(["a", "c", "b"]),
+            json!(["P1", null, "Q1"]),
+            40,
+            "a",
+            "P1",
+        ),
+        (
+            json!(["a", "b", "c"]),
+            json!([null, "Q1", "R1"]),
+            72,
+            "b",
+            "Q1",
+        ),
+    ] {
+        spec["nodes"][2]["inputs"] = inputs;
+        spec["nodes"][2]["config"]["unionMapArray"][0]["values"] = values;
+        let tbl = generate(&spec).unwrap();
+        let union = field(&tbl, "u", "combined");
+        assert_eq!(union["inputNode"], anchor);
+        assert_eq!(union["inputField"], key);
+        assert_eq!(union["originalNode"], anchor);
+        assert_eq!(union["originalField"], key);
+        assert_eq!(union["length"], expected_len);
+        assert_eq!(node(&tbl, "u")["dimensions"][0]["length"], expected_len);
+        assert_eq!(field(&tbl, "default", "combined")["length"], expected_len);
+        assert_eq!(tbl["dimensions"][0]["length"], expected_len);
+    }
+}
+
+#[test]
+fn mapped_union_preserves_explicit_widths_and_saved_contracts() {
+    let mut spec = union_width_spec();
+    for explicit in [5, 8, 52] {
+        spec["nodes"][2]["fields"][0]["length"] = json!(explicit);
+        let saved = generate(&spec).unwrap();
+        assert_eq!(field(&saved, "u", "combined")["length"], explicit);
+        let recovered = decompile(&saved).unwrap();
+        let union = recovered["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["key"] == "u")
+            .unwrap();
+        assert_eq!(union["type"], "Union");
+        assert_eq!(generate(&recovered).unwrap(), saved);
+    }
+    let mut local_edit = union_width_spec();
+    local_edit["nodes"][2]["fields"][0]["modifiedInfo"] = json!({"length":5});
+    let tbl = generate(&local_edit).unwrap();
+    let union = field(&tbl, "u", "combined");
+    assert_eq!(union["length"], 8);
+    assert_eq!(union["modifiedInfo"]["length"], 5);
+
+    let mut omitted = generate(&union_width_spec()).unwrap();
+    for key in ["u", "default"] {
+        for array in ["fields", "dimensions"] {
+            omitted["dataFlow"]["nodes"][key][array][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("length");
+        }
+    }
+    omitted["dimensions"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("length");
+    let recovered = decompile(&omitted).unwrap();
+    let union = recovered["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["key"] == "u")
+        .unwrap();
+    assert_eq!(union["type"], "Union");
+    assert_eq!(generate(&recovered).unwrap(), omitted);
+}
+
+#[test]
+fn narrow_union_warning_points_to_the_declared_width_only_when_proven() {
+    let filter_paths = |diags: Vec<Diag>| -> Vec<String> {
+        diags
+            .into_iter()
+            .filter(|d| d.rule == "warn.union.length.narrow")
+            .map(|d| d.path)
+            .collect()
+    };
+    let mut spec = union_width_spec();
+    for (length, warn) in [(8, true), (40, false), (52, false)] {
+        spec["nodes"][2]["fields"][0]["length"] = json!(length);
+        let spec_paths = filter_paths(validate_spec(&spec));
+        let wire_paths = filter_paths(check(&generate(&spec).unwrap()));
+        if warn {
+            assert_eq!(spec_paths, ["/nodes/2/fields/0/length"]);
+            assert_eq!(wire_paths, ["/dataFlow/nodes/u/fields/0/length"]);
+        } else {
+            assert!(spec_paths.is_empty() && wire_paths.is_empty());
+        }
+    }
+    spec["nodes"][2]["fields"][0]["length"] = json!(8);
+    for other in [
+        json!({"dataType":"C","length":-1}),
+        json!({"dataType":"N","length":40}),
+        json!({"dataType":"C","length":40,"hidden":true}),
+    ] {
+        let mut wire = generate(&spec).unwrap();
+        let input = &mut wire["dataFlow"]["nodes"]["b"]["fields"][0];
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(other.as_object().unwrap().clone());
+        assert!(filter_paths(check(&wire)).is_empty(), "{other}");
+    }
+    let mut coerced = generate(&spec).unwrap();
+    coerced["dataFlow"]["nodes"]["u"]["unionMapArray"][0]["visible"] = json!("false");
+    assert!(filter_paths(check(&coerced)).is_empty());
+
+    let mut duplicate = generate(&spec).unwrap();
+    let rows = duplicate["dataFlow"]["nodes"]["u"]["unionMapArray"]
+        .as_array_mut()
+        .unwrap();
+    rows.push(rows[0].clone());
+    let diags = check(&duplicate);
+    assert!(diags.iter().any(|d| d.rule == "union.mapkey"));
+    assert!(filter_paths(diags).is_empty());
+}
+
+#[test]
+fn mapped_union_requires_known_unambiguous_character_widths() {
+    let base = union_width_spec();
+    let int_field = json!({"name":"Q1","dataType":"I","length":19,"isDimension":true});
+    let unknown = json!({"name":"Q1","dataType":"C","isDimension":true});
+    let mut negative = unknown.clone();
+    negative["length"] = json!(-1);
+    let mut zero = unknown.clone();
+    zero["length"] = json!(0);
+    for other in [unknown, negative, zero, int_field] {
+        let mut spec = base.clone();
+        spec["nodes"][1]["fields"][0] = other;
+        assert_eq!(
+            field(&generate(&spec).unwrap(), "u", "combined")["length"],
+            8
+        );
+    }
+    let mut ambiguous = base;
+    ambiguous["nodes"][1]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"q1","dataType":"C","length":80,"isDimension":true,"hidden":true}));
+    assert_eq!(
+        field(&generate(&ambiguous).unwrap(), "u", "combined")["length"],
+        8
+    );
+}
+
 #[test]
 fn union_map_renamed_output_via_inputfield() {
     // output name may differ from every input column: inputField selects the

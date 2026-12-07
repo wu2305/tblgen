@@ -70,6 +70,40 @@ fn wide_table(width: usize, layout: Layout) -> Value {
     tbl
 }
 
+fn agg_mirror_table(width: usize) -> Value {
+    let source_fields: Vec<_> = (0..width)
+        .map(|i| {
+            let dimension = i % 2 == 0;
+            let name = format!("F{i}");
+            json!({"name": name, "dbfield": name, "isDimension": dimension,
+                   "dataType": if dimension { "C" } else { "N" }})
+        })
+        .collect();
+    let mut fields = source_fields.clone();
+    let mut groups = Vec::new();
+    for field in &mut fields {
+        field["inputField"] = field["name"].clone();
+        if field["isDimension"] == true {
+            groups.push(field["name"].clone());
+        } else {
+            field["aggType"] = json!("SUM");
+        }
+    }
+    let (dimensions, measures): (Vec<_>, Vec<_>) =
+        fields.iter().partition(|f| f["isDimension"] == true);
+    json!({
+        "version":"4.19.0","properties":{"modelDataType":"DataFlow","extractDataEnabled":false},
+        "dimensions":dimensions,"measures":measures,
+        "dataFlow":{"nodes":{
+            "src":{"id":"src","type":"FileInput","alias":"src","fileName":"synthetic","fields":source_fields},
+            "agg":{"id":"agg","type":"Agg","alias":"agg","inputNodes":["src"],"groupFields":groups,
+                   "fields":fields,"dimensions":dimensions,"measures":measures},
+            "default":{"id":"default","type":"Output","alias":"out","inputNodes":["agg"],
+                       "fields":fields,"dimensions":dimensions,"measures":measures}
+        }}
+    })
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args()
         .skip(1)
@@ -80,7 +114,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let repeats: u32 = args.get(2).map_or(Ok(1), |s| s.parse())?;
     if !matches!(mode, "time" | "diagnostics") || repeats == 0 || args.len() > 3 {
         return Err(
-            "usage: wire_check [time|diagnostics] [FILE|width:N|reordered:N|missing:N|manifest:JSON] [repeats]".into(),
+            "usage: wire_check [time|diagnostics] [FILE|width:N|reordered:N|missing:N|agg-mirrors:N|manifest:JSON] [repeats]".into(),
         );
     }
     let paths: Vec<String> = if let Some(path) = source.strip_prefix("manifest:") {
@@ -98,6 +132,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Some(("width", n)) => wide_table(n.parse()?, Layout::Ordered),
             Some(("reordered", n)) => wide_table(n.parse()?, Layout::Reordered),
             Some(("missing", n)) => wide_table(n.parse()?, Layout::Missing),
+            Some(("agg-mirrors", n)) => agg_mirror_table(n.parse()?),
             _ => read_json(path)?,
         };
         if mode == "diagnostics" {

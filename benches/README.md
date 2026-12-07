@@ -60,3 +60,27 @@
 要优化 typed `gen`，需另建以 spec 为输入的基线；以上结果不代表生成速度。
 
 [功能消融实验](check-ablation.md)分别测量关闭八组校验和撤回三项性能优化的影响。
+
+## Agg 分区镜像检查
+
+`agg-mirrors:N` 生成 `FileInput → Agg → Output`，其中 `N` 是 Agg 主 `fields` 的列数。
+分组列和指标按列交替排列。字符型分组列进入 `groupFields`，数值型指标各有独立输入并声明 `SUM`。
+Agg 的 `dimensions` 与 `measures` 都保留对应字段副本，Output 与顶层分区也包含实际字段。
+这条路径会触发主字段与分区副本的聚合函数一致性检查。
+
+取 `b672b1e` 与待测源码分别执行上文的 release 构建，两棵树使用本次的 `benches/wire_check.rs`。
+以下命令在仓库根目录运行，比较五种宽度的完整有序诊断，各预热一次，再做六对 AB/BA 交替测量。
+
+```bash
+for width in 32 512 1000 2000 4000; do
+  for bench in "$BEFORE_BENCH" "$AFTER_BENCH"; do
+    "$bench" diagnostics "agg-mirrors:$width"
+  done
+done
+python3 scripts/compare_wire_check.py "$BEFORE_BENCH" "$AFTER_BENCH" \
+  --experiment examples/budget.tbl --pairs 6 \
+  --case agg-mirrors:32 128 --case agg-mirrors:512 4 --case agg-mirrors:1000 2 \
+  --case agg-mirrors:2000 1 --case agg-mirrors:4000 1 > samples.json
+```
+
+五种宽度的诊断数组均应为 `[]`。单次耗时取 `elapsed_ns / repeats`，只计已解析文档上的完整 wire 检查。

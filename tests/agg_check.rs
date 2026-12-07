@@ -296,6 +296,40 @@ fn agg_mirror_aggtype_conflict_is_warning_because_fields_wins() {
 }
 
 #[test]
+fn agg_mirror_conflicts_follow_primary_then_partition_order() {
+    let mut wire = result_wire(vec![
+        metric("Straße", "amount", "SUM", "N"),
+        metric("TAX", "amount_copy", "MAX", "N"),
+    ]);
+    let agg = &mut wire["dataFlow"]["nodes"]["agg"];
+    agg["dimensions"] = json!([
+        {"name":"tax", "aggType":"MIN"},
+        {"name":"STRASSE", "aggType":"sum"},
+        {"name":"strasse", "aggType":"MAX"},
+        {"name":"Straße", "aggType":"  "}
+    ]);
+    agg["measures"] = json!([
+        {"name":"sTrAsSe", "aggType":"MIN"},
+        {"name":"TAX", "aggType":"max"},
+        {"name":"STRASSE", "aggType":"COUNT"}
+    ]);
+    let paths: Vec<_> = check(&wire)
+        .into_iter()
+        .filter(|diag| diag.rule == "warn.agg.aggtype.conflict")
+        .map(|diag| diag.path)
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/dataFlow/nodes/agg/dimensions/2/aggType",
+            "/dataFlow/nodes/agg/measures/0/aggType",
+            "/dataFlow/nodes/agg/measures/2/aggType",
+            "/dataFlow/nodes/agg/dimensions/0/aggType",
+        ]
+    );
+}
+
+#[test]
 fn agg_and_select_reject_duplicate_visible_primary_output_fields() {
     let channel_direct = json!({"name":"客源渠道","dbfield":"KYQD","inputField":"客源渠道","dataType":"C","isDimension":false});
     let channel_sum = json!({"name":"客源渠道","dbfield":"KYQD","inputField":"客源渠道","aggType":"SUM","dataType":"C","isDimension":false});
@@ -392,6 +426,8 @@ fn agg_count_checks_result_metadata_without_rejecting_character_operands() {
             assert_eq!(risks.len(), 1, "{input}/{data_type}: {ds:?}");
             assert_eq!(risks[0].rule, "warn.agg.count.type");
             assert_eq!(risks[0].path, "/dataFlow/nodes/agg/fields/1/dataType");
+            assert!(risks[0].message.contains("integer result"), "{risks:?}");
+            assert!(risks[0].message.contains("deployed build"), "{risks:?}");
         }
     }
 }
@@ -450,6 +486,7 @@ fn agg_shared_direct_aggregate_inputs_warn_once_per_extra_output() {
     assert_eq!(risks[1].path, "/dataFlow/nodes/agg/fields/3/inputField");
     assert!(risks[0].message.contains("maximum"), "{risks:?}");
     assert!(risks[0].message.contains("total"), "{risks:?}");
+    assert!(risks[0].message.contains("may collapse"), "{risks:?}");
 }
 
 #[test]
@@ -507,6 +544,7 @@ fn agg_empty_grouping_forwards_dimensions_and_does_not_apply_count() {
         assert_eq!(ds.len(), 1, "{ds:?}");
         assert_eq!(ds[0].rule, "warn.agg.groupby.empty");
         assert_eq!(ds[0].path, "/nodes/1/config/groupFields");
+        assert!(ds[0].message.contains("forwards"), "{ds:?}");
         assert!(generate(&spec).is_ok(), "{ds:?}");
     }
 
@@ -1059,4 +1097,116 @@ fn agg_result_risk_warnings_map_to_spec_paths_without_blocking_generation() {
         "{ds:?}"
     );
     assert!(generate(&spec).is_ok(), "{ds:?}");
+}
+
+#[test]
+fn qualified_groups_use_the_backend_leaf_and_case_sensitive_mapping() {
+    let mut spec = agg_spec();
+    // Direct keys must bypass their map entry. Qualified keys resolve the
+    // last segment before the case-insensitive comparison to the result name.
+    for (group, map) in [
+        ("周结束日", json!({"周结束日": "wrong"})),
+        ("[wk].[周结束日]", json!({})),
+        ("[src].[nested].[Week]", json!({"Week": "周结束日"})),
+    ] {
+        spec["nodes"][1]["config"] = json!({"groupFields":[group], "groupFieldsMap":map});
+        let diagnostics = validate_spec(&spec);
+        assert!(diagnostics.is_empty(), "{group}: {diagnostics:?}");
+        let wire = generate(&spec).unwrap();
+        assert!(check(&wire).is_empty(), "{group}");
+        assert_eq!(wire["dataFlow"]["nodes"]["wk"]["groupFields"][0], group);
+    }
+    for (group, map) in [
+        ("[src].[WEEK]", json!({"Week":"周结束日"})),
+        ("[src].[Week]", json!({"Week":"unrelated"})),
+        ("[src] . [Week]", json!({"Week":"周结束日"})),
+        ("[src].[]", json!({"":"周结束日"})),
+    ] {
+        spec["nodes"][1]["config"] = json!({"groupFields":[group], "groupFieldsMap":map});
+        let ds = validate_spec(&spec);
+        assert!(
+            ds.iter()
+                .any(|d| d.rule == "agg.groupby.missing" && d.path == "/nodes/1/fields/0/name"),
+            "{group}: {ds:?}"
+        );
+        assert!(generate(&spec).is_err(), "{group}");
+    }
+}
+
+#[test]
+fn invalid_group_map_diagnostics_follow_loading_and_access() {
+    // The original loader accepts unused nulls. The query helper requires a
+    // string once the contributor substitutes the null for a qualified key.
+    for (group, map, bad_path) in [
+        ("周结束日", json!({"a/~":null}), None),
+        (
+            "[s].[a/~]",
+            json!({"a/~":null}),
+            Some("/dataFlow/nodes/wk/groupFieldsMap/a~1~0"),
+        ),
+        (
+            "周结束日",
+            json!({"a/~":7}),
+            Some("/dataFlow/nodes/wk/groupFieldsMap/a~1~0"),
+        ),
+        (
+            "周结束日",
+            Value::Null,
+            Some("/dataFlow/nodes/wk/groupFieldsMap"),
+        ),
+    ] {
+        let wire = mutate(base_wire(), |agg| {
+            agg["groupFields"] = json!([group]);
+            agg["groupFieldsMap"] = map;
+        });
+        let ds = errors(&wire);
+        let map_errors: Vec<_> = ds
+            .iter()
+            .filter(|d| d.rule == "agg.groupfieldmap.invalid")
+            .map(|d| d.path.as_str())
+            .collect();
+        assert_eq!(
+            map_errors,
+            bad_path.into_iter().collect::<Vec<_>>(),
+            "{ds:?}"
+        );
+        if bad_path.is_none() {
+            assert!(ds.is_empty(), "{ds:?}");
+        }
+    }
+}
+
+#[test]
+fn wire_group_fields_follow_loader_types_and_blank_handling() {
+    for (groups, bad_path) in [
+        (Value::Null, Some("/dataFlow/nodes/wk/groupFields")),
+        (json!("周结束日"), Some("/dataFlow/nodes/wk/groupFields")),
+        (
+            json!({"field":"周结束日"}),
+            Some("/dataFlow/nodes/wk/groupFields"),
+        ),
+        (
+            json!([null, "周结束日", 7]),
+            Some("/dataFlow/nodes/wk/groupFields/2"),
+        ),
+        (json!([null, " \t", "\u{1c}", "周结束日"]), None),
+    ] {
+        let wire = mutate(base_wire(), |agg| agg["groupFields"] = groups);
+        let ds = errors(&wire);
+        let paths: Vec<_> = ds
+            .iter()
+            .filter(|d| d.rule == "agg.groupfields.invalid")
+            .map(|d| d.path.as_str())
+            .collect();
+        assert_eq!(paths, bad_path.into_iter().collect::<Vec<_>>(), "{ds:?}");
+        if bad_path.is_none() {
+            assert!(ds.is_empty(), "{ds:?}");
+        }
+    }
+    let mut absent = base_wire();
+    absent["dataFlow"]["nodes"]["wk"]
+        .as_object_mut()
+        .unwrap()
+        .remove("groupFields");
+    assert!(errors(&absent).is_empty(), "{:?}", errors(&absent));
 }

@@ -22,6 +22,7 @@ GATES = (
     "test_author_global_aggregate.py",
     "test_save_consistency.py",
     "test_save_evidence.py",
+    "test_union_semantics.py",
     "test_author_schema.py",
     "test_check_permissions.py",
     "test_hotel_preview_results.py",

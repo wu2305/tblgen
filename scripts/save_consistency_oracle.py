@@ -24,6 +24,7 @@ NODE_KEYS = {
     "Select": {"inputNodes", "steps"},
     "Agg": {"inputNodes", "groupFields"},
     "Join": {"inputNodes", "joinConditions"},
+    "Union": {"inputNodes", "unionType", "unionMapArray"},
     "Output": {"inputNodes"},
 }
 COMMON_NODE_KEYS = {"id", "type", "alias", "fields", "dimensions", "measures"}
@@ -156,6 +157,53 @@ def join(left, right, node, nodes):
     return Table(tuple(field["name"] for field in fields), tuple(rows))
 
 
+def union(tables, node, parents):
+    """Bounded explicit-map projection over unique ASCII fixture identifiers."""
+    aliases = [parent["alias"].upper() for parent in parents]
+    mappings = {}
+    for mapping in node["unionMapArray"]:
+        if mapping.get("visible", True) is False:
+            continue
+        cells = mapping["values"]
+        require(len(cells) == len(tables), "unsupported Union map width")
+        first = next((i for i, cell in enumerate(cells) if cell), None)
+        if first is not None:
+            key = (aliases[first], cells[first].upper())
+            require(key not in mappings, "ambiguous Union fixture binding")
+            mappings[key] = cells
+
+    fields = [field for field in node["fields"] if not field.get("hidden")]
+    rows = []
+    for branch, table in enumerate(tables):
+        parent_fields = parents[branch]["fields"]
+        require(tuple(f["name"] for f in parent_fields) == table.columns,
+                "Union fixture needs the exact upstream projected schema")
+        projection = []
+        for field in fields:
+            require(not field.get("exp") and not field.get("invalid"), "unsupported Union field")
+            cells = mappings[(field["inputNode"].upper(), field["inputField"].upper())]
+            cell = cells[branch]
+            index = position(table, cell) if cell else None
+            source_type = parent_fields[index]["dataType"] if index is not None else None
+            target = field["dataType"]
+            require(target in ("C", "I", "N") and
+                    (source_type in (None, target) or (source_type, target) == ("I", "N")),
+                    "unsupported Union conversion")
+            projection.append((index, target))
+        for record in table.rows:
+            output = []
+            for index, target in projection:
+                value = record[index] if index is not None else None
+                if target == "N" and type(value) is int:
+                    value = Decimal(value)
+                output.append(value)
+            rows.append(tuple(output))
+    require(node["unionType"] in ("Union", "UnionAll"), "unsupported set operation")
+    if node["unionType"] == "Union":
+        rows = list(dict.fromkeys(rows))
+    return Table(tuple(field["name"] for field in fields), tuple(rows))
+
+
 def evaluate(wire, inputs):
     """Execute supported generated operations over supplied synthetic data only."""
     nodes = wire.get("dataFlow", {}).get("nodes")
@@ -187,7 +235,9 @@ def evaluate(wire, inputs):
         else:
             parents = node.get("inputNodes")
             require(isinstance(parents, list) and bool(parents), "fixture node has no input")
-            if kind == "Join":
+            if kind == "Union":
+                table = union([build(p) for p in parents], node, [nodes[p] for p in parents])
+            elif kind == "Join":
                 require(len(parents) == 2, "Join fixture needs two inputs")
                 table = join(build(parents[0]), build(parents[1]), node, nodes)
             else:

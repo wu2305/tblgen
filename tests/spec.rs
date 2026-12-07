@@ -839,6 +839,38 @@ fn decompile_nonflow_is_rawtable() {
 }
 
 #[test]
+fn decompile_rejects_unrepresentable_archive_nodes_at_wire_paths() {
+    for (key, body, rule, path) in [
+        ("", json!({}), "structure.node.key", "/dataFlow/nodes/"),
+        (
+            "a~/b",
+            json!(17),
+            "structure.node",
+            "/dataFlow/nodes/a~0~1b",
+        ),
+        ("n", json!(null), "structure.node", "/dataFlow/nodes/n"),
+        ("n", json!([]), "structure.node", "/dataFlow/nodes/n"),
+    ] {
+        let wire = json!({"dataFlow":{"nodes":{(key):body}}});
+        let err = decompile(&wire).expect_err("this node cannot form a valid archive entry");
+        assert_eq!((err.rule.as_str(), err.path.as_str()), (rule, path));
+        assert_eq!(wire.pointer(&err.path), Some(&body));
+    }
+}
+
+#[test]
+fn decompile_preserves_opaque_object_bodies_under_original_map_keys() {
+    let wire = json!({"dataFlow":{"nodes":{"a~/b":{
+        "id":"internal","type":"Unknown","inputNodes":[null,17,"missing"],
+        "lastModifyTime":"as saved"
+    }}}});
+    let spec = decompile(&wire).unwrap();
+    assert_eq!(spec["archive"]["nodes"][0]["id"], "a~/b");
+    assert!(spec_errors(&spec).is_empty());
+    assert_eq!(generate(&spec).unwrap(), wire);
+}
+
+#[test]
 fn decompile_unsupported_node_falls_back_to_archive() {
     // a wire tbl containing a SlowChanging node cannot be typed -> archive
     let tbl = json!({
