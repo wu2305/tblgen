@@ -206,3 +206,21 @@ manifest 的字段如下：
 4. 在隔离项目和一次性 schema 增加提取适配器后，再核对 catalog、回读和第二次提取。现有查询预览不能补填这一步。
 
 通过以上实测才可关闭对应 M1 平台路径。M2 的 Union 与 M3 的消费者回溯继续按问题单推进，本批不自动修改存量业务模型。
+
+## M2 显式 Union 的关系运算与设计器候选字段
+
+`TBLGEN=$PWD/target/debug/tblgen python3 scripts/test_union_semantics.py` 属于常规离线门禁。测试用手写的位置元组和多重集核验真实 gen 与 typed 反解再生成的 wire，覆盖两分支交换、同名字段分列、不同输入列序、长字符、缺列补 NULL、实际 NULL、整数与精确小数、Union 去重、UnionAll 保留重复和后继 Select。检查器接受的三种变异会改变行或列。独立返回比较和整份 wire 差分分别定位这些变化。
+
+在 BI 4.20.116 的固定提交下，`nodeimpl.ts:3026–3199` 先刷新映射，再按首个非空分支稳定排序，以首个来源创建字段、提升类型及长度、分配重名后缀。缺少 visible 时 Java 查询装载默认为可见，而设计器 getFields 跳过该行。新告警 `warn.union.refresh.visibility` 定位缺失属性。需要保留的行显式写 true。设计器以大写名称构建集合，却用映射格原拼写删除元素；`warn.union.refresh.mapcase` 指出可唯一解析到可见字段的 ASCII 混合或小写格。修复格值时保持来源分支、空格位和显示字段名。两个同名来源可以合法产生两个独立列。
+
+查询端 `DwDataFlowNodeContributor_union.java:56–193` 用首个非空来源别名与字段名建立映射键，按输出字段序分别整理各分支，缺列通过目标类型的 NULL 表达式补齐，最后以第一分支的查询列绑定结果。`DwDataFlowFieldHelper.java:80–109,142–145` 在来源类型不同且能找到目标查询字段时设置转换表达式。查不到字段会跳过转换，所以行 oracle 的精确数值合同不能证明某一数据库发出了 CAST。
+
+有私有仓库时运行下面的两次刷新回放。Node 24 执行从固定 git blob 抽取的三个设计器原方法。替身仅提供上游字段视图、别名、就绪状态和克隆。11 组对照检查两轮候选字段，再用真实 gen 的数值 Union 输入原方法，将候选合同重新生成 wire，验证完整差分、typed 往返和 Output 行值。亦可将 BI_SOURCE_ROOT 设为对应 nodeimpl.ts 的本地路径，探针会验证 Git blob 身份。
+
+```sh
+cargo build --locked
+export TBLGEN="$PWD/target/debug/tblgen"
+BI_SOURCE_ROOT=/path/to/bi python3 scripts/test_union_designer.py
+```
+
+候选刷新与服务端 W1/W2 保存分别取证。当前没有真实保存响应、数据库驱动返回或物理提取证据；普通及字段修改两条平台路径继续使用 audit manifest 登记。

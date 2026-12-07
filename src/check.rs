@@ -1372,6 +1372,20 @@ fn check_union(
                         }
                         let fields = input_fields.get(vi);
                         let binding = fields.and_then(|names| names.get(&s.to_uppercase()));
+                        if binding
+                            .copied()
+                            .flatten()
+                            .is_some_and(|f| !skipped_field(f) && f["hidden"] != true)
+                            && s.is_ascii()
+                            && s.bytes().any(|b| b.is_ascii_lowercase())
+                        {
+                            diags.push(warn(
+                                format!("{ipath}/values/{vi}"),
+                                "union.refresh.mapcase",
+                                &src(cite::NODEIMPL_TS, "3065-3118", "Union.BuilderContributor#updateUnionMapArray"),
+                                format!("The designer removes mapping cells from an uppercase field set by exact spelling. Use {:?} in this cell to prevent an extra mapping during refresh; preserve its branch and output display name.", s.to_ascii_uppercase()),
+                            ));
+                        }
                         contributors.push(binding.copied().flatten());
                         if binding.is_none() && fields.is_some_and(|names| !names.is_empty()) {
                             diags.push(err(
@@ -1398,6 +1412,14 @@ fn check_union(
                     ));
                 }
             }
+        }
+        if anchor.is_some() && row.get("visible").is_none() {
+            diags.push(warn(
+                format!("{ipath}/visible"),
+                "union.refresh.visibility",
+                &src(cite::NODEIMPL_TS, "3130-3153", "Union.BuilderContributor#getFields"),
+                "The query loader defaults this mapping to visible. The designer refresh skips it without visible:true. Set visible:true to keep the projected field.",
+            ));
         }
         if let Some((vi, val)) = anchor {
             let a = aliases.get(vi).cloned().unwrap_or_default();
