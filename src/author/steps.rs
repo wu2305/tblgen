@@ -444,6 +444,10 @@ fn aggregate(plan: &mut Plan, s: &Value, path: &str) -> Result<()> {
     // The designer stores direct group identifiers in uppercase and compares
     // them to uppercase field names while refreshing. Preserve field spelling
     // in the actual projection and normalize only these lookup identifiers.
+    // The server needs this too: getCalcFieldsBeforeGroup matches the
+    // uppercased field name against groupFields case-sensitively, so a
+    // lowercase global control would be added after grouping instead of
+    // switching the query into aggregate mode.
     let groups: Vec<_> = groups
         .iter()
         .chain(inputs.global_control.iter())

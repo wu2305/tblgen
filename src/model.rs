@@ -7,6 +7,8 @@
 //! scalars and an optional `modifiedInfo` object for designer-local edits.
 //! Each supported edit has a scalar value.
 
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 /// A single diagnostic. `path` is an RFC 6901 JSON pointer into the document
@@ -98,7 +100,32 @@ pub const SAVE_VERSION: &str = "4.19.0";
 /// friends compare `toUpperCase()`d names, which is Unicode-aware
 /// (`ß` folds to `SS`), not ASCII-only case folding.
 pub(crate) fn field_eq(a: &str, b: &str) -> bool {
-    a.to_uppercase() == b.to_uppercase()
+    // Same result as comparing `to_uppercase()` strings: std uppercases each
+    // char independently. Comparing the mapped streams avoids two allocations.
+    a == b
+        || a.chars()
+            .flat_map(char::to_uppercase)
+            .eq(b.chars().flat_map(char::to_uppercase))
+}
+
+/// Platform blank test (`StringUtils.isNotBlank`, i.e. Java
+/// `Character.isWhitespace`). It differs from Rust `trim`: U+00A0, U+2007 and
+/// U+202F are not blank, while the ASCII separators U+001C..U+001F are.
+pub(crate) fn java_nonblank(s: &str) -> bool {
+    !s.chars().all(|c| {
+        matches!(c,
+            '\t'..='\r' | '\u{1c}'..='\u{20}' | '\u{1680}' |
+            '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200a}' |
+            '\u{2028}' | '\u{2029}' | '\u{205f}' | '\u{3000}')
+    })
+}
+
+/// Whether the field loader treats this field as calculated.
+pub(crate) fn has_exp(field: &Value) -> bool {
+    field
+        .get("exp")
+        .and_then(Value::as_str)
+        .is_some_and(java_nonblank)
 }
 
 /// Shared predicate for the spec and wire forms of `warn.extract.dbfield`.
@@ -230,7 +257,8 @@ pub(crate) fn evolve_names(names: &mut Vec<String>, step: &Value) -> Result<bool
         | "Distinct"
         | "TransformToCalculatedField" => Ok(true),
         "RemoveField" => {
-            names.retain(|n| !operands.iter().any(|f| field_eq(f, n)));
+            let removed: HashSet<String> = operands.iter().map(|f| f.to_uppercase()).collect();
+            names.retain(|n| !removed.contains(&n.to_uppercase()));
             Ok(true)
         }
         "Refactor" => {
@@ -1105,5 +1133,39 @@ fn scan_bracket_refs(exp: &str, mut visit: impl FnMut(BracketRef)) {
             continue;
         }
         i += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn expression_blankness_follows_java_whitespace() {
+        // Java treats the ASCII separators as whitespace but not no-break spaces.
+        for blank in ["", " \t\r\n", "\u{1c}\u{1f}", "\u{2028}\u{3000}"] {
+            assert!(!has_exp(&json!({"exp": blank})), "{blank:?}");
+        }
+        for expression in ["[a]", "\u{a0}", "\u{2007}", "\u{202f}"] {
+            assert!(has_exp(&json!({"exp": expression})), "{expression:?}");
+        }
+        assert!(!has_exp(&json!({"exp": 1})));
+    }
+
+    #[test]
+    fn field_eq_matches_uppercased_string_comparison() {
+        let samples = [
+            "", "a", "A", "ß", "SS", "ss", "ﬃ", "FFI", "ǅ", "Ǆ", "门店", "İ", "i̇",
+        ];
+        for a in samples {
+            for b in samples {
+                assert_eq!(
+                    field_eq(a, b),
+                    a.to_uppercase() == b.to_uppercase(),
+                    "{a:?} {b:?}"
+                );
+            }
+        }
     }
 }

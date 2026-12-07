@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use super::{err, warn};
-use crate::model::{cite, field_eq, ptr_escape, skipped_field, Diag};
+use crate::model::{cite, field_eq, has_exp, java_nonblank, ptr_escape, skipped_field, Diag};
 
 fn agg_source() -> String {
     format!(
@@ -28,23 +28,8 @@ fn hidden(f: &Value) -> bool {
     f.get("hidden").and_then(Value::as_bool).unwrap_or(false)
 }
 
-fn has_exp(f: &Value) -> bool {
-    nonblank_str(f, "exp").is_some()
-}
-
 fn nonblank_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     nonempty_str(v, key).filter(|s| java_nonblank(s))
-}
-
-fn java_nonblank(s: &str) -> bool {
-    // The loader uses Character.isWhitespace, which differs from Rust trim
-    // for nonbreaking spaces and the ASCII file/group/record/unit separators.
-    !s.chars().all(|c| {
-        matches!(c,
-            '\t'..='\r' | '\u{1c}'..='\u{20}' | '\u{1680}' |
-            '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200a}' |
-            '\u{2028}' | '\u{2029}' | '\u{205f}' | '\u{3000}')
-    })
 }
 
 fn valid_agg_type(value: &str) -> bool {

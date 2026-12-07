@@ -3255,7 +3255,7 @@ fn field_origin(f: &Value, pred: &NodeDesc, alias: Option<&str>) -> Option<(Stri
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false)
     };
-    if nonblank("exp") {
+    if has_exp(f) {
         return None;
     }
     if node_is_source(pred) {
@@ -3374,13 +3374,6 @@ fn emit_unresolved(declared: &Value) -> Value {
     let mut m = declared.as_object().cloned().unwrap_or_default();
     clear_field_origin(&mut m);
     Value::Object(m)
-}
-
-fn has_exp(f: &Value) -> bool {
-    f.get("exp")
-        .and_then(Value::as_str)
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false)
 }
 
 fn field_str<'a>(f: &'a Value, k: &str) -> Option<&'a str> {
@@ -4438,12 +4431,7 @@ fn apply_step_mutation(
                 .get("isDimension")
                 .map(Value::is_boolean)
                 .unwrap_or(false);
-            let has_exp = af
-                .get("exp")
-                .and_then(Value::as_str)
-                .map(|x| !x.trim().is_empty())
-                .unwrap_or(false);
-            if name.is_empty() || dt.is_empty() || !has_role || !has_exp {
+            if name.is_empty() || dt.is_empty() || !has_role || !has_exp(&af) {
                 return Err(Diag::spec(
                     format!("/nodes/{}/steps/{}/addField", d_idx, si),
                     "field.required",

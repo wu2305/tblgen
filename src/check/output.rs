@@ -346,13 +346,25 @@ fn refresh_shape(
         fields_remaining: REFRESH_FIELD_BUDGET,
         bytes_remaining: REFRESH_NAME_BYTES_BUDGET,
     };
+    // A shape read by a single consumer is moved rather than cloned, so a
+    // linear Select chain retains one layout and is charged once, not once per
+    // node. Shared parents are still cloned and charged.
+    let mut consumers: HashMap<&str, usize> = HashMap::new();
+    for node in nodes.values() {
+        for input in node["inputNodes"].as_array().into_iter().flatten() {
+            if let Some(input) = input.as_str() {
+                *consumers.entry(input).or_default() += 1;
+            }
+        }
+    }
     let mut cache: HashMap<String, RefreshShape> = HashMap::new();
+    let mut done = HashSet::new();
     let mut active = HashSet::new();
     let mut stack = vec![(start.to_owned(), false)];
     while let Some((key, exit)) = stack.pop() {
         if exit {
             active.remove(&key);
-            if cache.contains_key(&key) {
+            if done.contains(&key) {
                 continue;
             }
             let Some(node) = nodes.get(&key) else {
@@ -363,10 +375,16 @@ fn refresh_shape(
                     let [parent] = inputs.as_slice() else {
                         return None;
                     };
-                    cache.get(parent.as_str()?)
+                    parent.as_str()
                 });
                 let shape = match parent {
-                    Some(parent) => budget.clone_shape(parent)?,
+                    Some(parent) if consumers.get(parent) == Some(&1) => {
+                        cache.remove(parent).unwrap_or_default()
+                    }
+                    Some(parent) => match cache.get(parent) {
+                        Some(parent) => budget.clone_shape(parent)?,
+                        None => RefreshShape::default(),
+                    },
                     None => RefreshShape::default(),
                 };
                 refresh_select(shape, node, &mut budget)?
@@ -375,18 +393,21 @@ fn refresh_shape(
             } else {
                 declared_shape(node, &mut budget)?
             };
+            done.insert(key.clone());
             cache.insert(key, shape);
             continue;
         }
-        if cache.contains_key(&key) {
+        if done.contains(&key) {
             continue;
         }
         if !active.insert(key.clone()) {
+            done.insert(key.clone());
             cache.insert(key, RefreshShape::default());
             continue;
         }
         let Some(node) = nodes.get(&key) else {
             active.remove(&key);
+            done.insert(key.clone());
             cache.insert(key, RefreshShape::default());
             continue;
         };
