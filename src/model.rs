@@ -988,6 +988,7 @@ pub mod cite {
     pub const JOIN_REL: &str =
         "com.succez.bi/src/main/java/com/succez/dw/utils/impl/query/meta/JoinRelationImpl.java";
     pub const NODEIMPL_TS: &str = "com.succez.bi/web/static-file/dw/dataflow/nodeimpl.ts";
+    pub const DATAFLOW_TS: &str = "com.succez.bi/web/static-file/dw/dataflow/dataflow.ts";
     pub const BUILDER_TS: &str = "com.succez.bi/web/static-file/dw/dwbuilder.ts";
     pub const QUERY_IMPL: &str =
         "com.succez.bi/src/main/java/com/succez/dw/utils/impl/query/QueryImpl.java";

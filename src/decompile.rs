@@ -12,7 +12,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::gen::generate;
+use crate::gen::generate_for_comparison;
 use crate::model::*;
 
 /// Decompile a parsed `.tbl` object into a spec document.
@@ -69,13 +69,13 @@ pub fn decompile_with_diagnostics(tbl: &Value) -> Result<(Value, Vec<Diag>), Dia
     let mut diags = Vec::new();
     let expected = normalize(tbl);
     if let Some(mut candidate) = try_generated(tbl, &mut diags) {
-        match generate(&candidate) {
+        match generate_for_comparison(&candidate) {
             Ok(mut wire) => {
                 if wire == expected {
                     return Ok((candidate, diags));
                 }
                 if infer_output_origin_policy(&mut candidate, &expected, &wire) {
-                    match generate(&candidate) {
+                    match generate_for_comparison(&candidate) {
                         Ok(created) => wire = created,
                         Err(e) => {
                             diags.push(candidate_error(e));
@@ -84,7 +84,7 @@ pub fn decompile_with_diagnostics(tbl: &Value) -> Result<(Value, Vec<Diag>), Dia
                     }
                 }
                 infer_wire_hints(&mut candidate, &expected, &wire);
-                match generate(&candidate) {
+                match generate_for_comparison(&candidate) {
                     Ok(compatible) if compatible == expected => return Ok((candidate, diags)),
                     Ok(compatible) => {
                         let path = first_difference(&expected, &compatible, "").unwrap_or_default();

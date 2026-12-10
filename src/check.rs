@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::model::*;
 
 mod agg;
+mod collapse;
 mod lineage;
 mod output;
 mod projection;
@@ -126,6 +127,13 @@ struct NodeInfo {
 }
 
 pub fn check(tbl: &Value) -> Vec<Diag> {
+    let (mut diags, conflicts) = inspect(tbl);
+    diags.extend(conflicts.iter().map(|c| c.diagnostic()));
+    diags
+}
+
+// Keep wire keys available for generation without parsing diagnostic paths.
+pub(crate) fn inspect(tbl: &Value) -> (Vec<Diag>, Vec<collapse::Conflict>) {
     let mut diags = Vec::new();
     let declares_flow = tbl
         .pointer("/properties/modelDataType")
@@ -140,7 +148,7 @@ pub fn check(tbl: &Value) -> Vec<Diag> {
                 "properties.modelDataType is \"DataFlow\" but dataFlow is missing",
             ));
         }
-        return diags;
+        return (diags, Vec::new());
     };
     if !flow.is_object() {
         diags.push(err(
@@ -149,7 +157,7 @@ pub fn check(tbl: &Value) -> Vec<Diag> {
             &src(cite::LOADER, "1242", "DwTableLoader#loadDataFlow"),
             "dataFlow must be an object",
         ));
-        return diags;
+        return (diags, Vec::new());
     }
     let Some(nodes) = flow.get("nodes") else {
         diags.push(err(
@@ -158,7 +166,7 @@ pub fn check(tbl: &Value) -> Vec<Diag> {
             &src(cite::LOADER, "1242", "DwTableLoader#loadDataFlow"),
             "dataFlow.nodes is required",
         ));
-        return diags;
+        return (diags, Vec::new());
     };
     let Some(nodes_obj) = nodes.as_object() else {
         diags.push(err(
@@ -167,7 +175,7 @@ pub fn check(tbl: &Value) -> Vec<Diag> {
             &src(cite::LOADER, "1242", "DwTableLoader#loadDataFlow"),
             "dataFlow.nodes must be an object keyed by node id",
         ));
-        return diags;
+        return (diags, Vec::new());
     };
 
     diags.extend(crate::expr::check_wire_expressions(tbl));
@@ -299,6 +307,7 @@ pub fn check(tbl: &Value) -> Vec<Diag> {
 
     // Pass 2: graph-level checks (dangling, cycles, arity, per-type rules).
     // dangling inputs
+    let before_graph = diags.len();
     for key in &order {
         let info = &infos[key];
         let base = format!("/dataFlow/nodes/{}", ptr_escape(key));
@@ -321,6 +330,11 @@ pub fn check(tbl: &Value) -> Vec<Diag> {
         }
     }
     check_acyclic(&mut diags, &infos, &order);
+    let conflicts = if diags.len() == before_graph && infos.len() == nodes_obj.len() {
+        collapse::conflicts(nodes_obj, &infos, &order)
+    } else {
+        Vec::new()
+    };
     check_arity_and_type_rules(&mut diags, tbl, nodes_obj, &infos, &order);
     let param_names_w: HashSet<String> = tbl
         .get("parameters")
@@ -338,7 +352,7 @@ pub fn check(tbl: &Value) -> Vec<Diag> {
     // light top-level checks
     check_top_level(&mut diags, tbl, nodes_obj, &infos);
     lineage::check_lineage(&mut diags, nodes_obj);
-    diags
+    (diags, conflicts)
 }
 
 fn check_fields(diags: &mut Vec<Diag>, node: &Value, base: &str, key: &str, filtered: bool) {

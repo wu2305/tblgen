@@ -54,7 +54,7 @@ macro_rules! profile_stage {
 /// succeeds) plus ALL diagnostics — warnings included. Single entry for
 /// the `gen`/`new` CLI so validation and emission share one compile pass.
 pub fn generate_with_diagnostics(spec: &Value) -> (Option<Value>, Vec<Diag>) {
-    process_spec(spec, true, None)
+    process_spec(spec, Mode::Emit, None)
 }
 
 /// Benchmark-only entry point: same diagnostics and wire output as
@@ -64,13 +64,21 @@ pub fn generate_with_diagnostics_profile(
     spec: &Value,
 ) -> (Option<Value>, Vec<Diag>, GeneratedCompileProfile) {
     let mut profile = GeneratedCompileProfile::default();
-    let (wire, diags) = process_spec(spec, true, Some(&mut profile));
+    let (wire, diags) = process_spec(spec, Mode::Emit, Some(&mut profile));
     (wire, diags, profile)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Validate,
+    Emit,
+    // The decompiler must prove fidelity before applying editor repairs.
+    Compare,
 }
 
 fn process_spec(
     spec: &Value,
-    emit_wire: bool,
+    mode: Mode,
     profile: Option<&mut GeneratedCompileProfile>,
 ) -> (Option<Value>, Vec<Diag>) {
     let mut diags = Vec::new();
@@ -90,6 +98,7 @@ fn process_spec(
         ));
         return (None, diags);
     }
+    let emit_wire = mode != Mode::Validate;
     let wire = match (obj.get("archive"), obj.get("rawTable"), obj.get("nodes")) {
         (Some(archive), None, None) => validate_archive(obj, archive, &mut diags)
             .filter(|_| emit_wire)
@@ -98,7 +107,9 @@ fn process_spec(
             .filter(|_| emit_wire)
             .map(|table| Value::Object(table.clone())),
         // Generated-form validation needs the wire to check emission invariants.
-        (None, None, Some(_)) => compile_generated(spec, &mut diags, profile).filter(|_| emit_wire),
+        (None, None, Some(_)) => {
+            compile_generated(spec, &mut diags, profile, mode).filter(|_| emit_wire)
+        }
         _ => {
             diags.push(Diag::spec(
                 "",
@@ -113,7 +124,14 @@ fn process_spec(
 
 /// Compile a spec document to a `.tbl` wire `Value`.
 pub fn generate(spec: &Value) -> Result<Value, Diag> {
-    let (wire, diags) = generate_with_diagnostics(spec);
+    compiled_result(generate_with_diagnostics(spec))
+}
+
+pub(crate) fn generate_for_comparison(spec: &Value) -> Result<Value, Diag> {
+    compiled_result(process_spec(spec, Mode::Compare, None))
+}
+
+fn compiled_result((wire, diags): (Option<Value>, Vec<Diag>)) -> Result<Value, Diag> {
     match wire {
         Some(w) => Ok(w),
         None => Err(diags
@@ -125,7 +143,7 @@ pub fn generate(spec: &Value) -> Result<Value, Diag> {
 
 /// Full spec validation (used by `gen` and by `check` on spec input).
 pub fn validate_spec(spec: &Value) -> Vec<Diag> {
-    process_spec(spec, false, None).1
+    process_spec(spec, Mode::Validate, None).1
 }
 
 /// Single compile path for the generated form: structural/semantic
@@ -137,6 +155,7 @@ fn compile_generated(
     spec: &Value,
     diags: &mut Vec<Diag>,
     mut profile: Option<&mut GeneratedCompileProfile>,
+    mode: Mode,
 ) -> Option<Value> {
     // one prepare pass shared by validation, build and wire-diag mapping
     let validate_start = profile_start(&profile);
@@ -146,10 +165,32 @@ fn compile_generated(
         return None;
     }
     let (wire, descs) = build_generated_collect_inner(spec, descs, diags, profile.as_deref_mut());
-    let wire = wire?;
+    let mut wire = wire?;
     // wire invariants: pure check, no filesystem, no recursion into generate
     let check_start = profile_start(&profile);
-    let wire_diags = crate::check::check(&wire);
+    let (mut wire_diags, conflicts) = crate::check::inspect(&wire);
+    // Expanding just one of two overlapping folds can expose an edge to
+    // an input that the other fold still hides. Preserve rawNode verbatim
+    // and never apply a partial repair when a conflicting root is opaque.
+    if !conflicts.is_empty() {
+        let opaque: HashSet<_> = descs
+            .iter()
+            .filter(|d| matches!(d.body, NodeBody::Raw(_)))
+            .map(|d| d.wire_key.as_str())
+            .collect();
+        let blocked = conflicts.iter().any(|c| opaque.contains(c.root.as_str()));
+        for conflict in conflicts {
+            let mut diag = conflict.diagnostic();
+            if blocked {
+                diag.message
+                    .push_str("; conflicting rawNode: expand conflicting folds manually");
+            } else if mode == Mode::Emit {
+                wire["dataFlow"]["nodes"][&conflict.root]["collapsed"] = Value::Bool(false);
+                diag.message.push_str("; generated with collapsed=false");
+            }
+            wire_diags.push(diag);
+        }
+    }
     profile_stage!(profile, wire_check_ns, check_start);
     if let Some(p) = profile.as_mut() {
         p.wire_diagnostics = wire_diags.len();

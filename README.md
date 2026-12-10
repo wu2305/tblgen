@@ -33,6 +33,12 @@ tblgen check projects/P
 
 目录扫描会跟随目录符号链接；每个显式目录参数内，同一实际目录只扫描一次，指回祖先的循环返回 I/O 诊断和退出码 2。排序与串并行结果一致，显式重复的文件或目录参数仍分别处理。
 
+### 加工图折叠
+
+设计器收起节点时会隐藏它的全部上游。若另一条分支仍引用其中的节点，打开流程图可能报 `outgoings` 错误。`tblgen check` 用 `warn.editor.collapsed.shared` 标出折叠位置、共享上游和外部引用方。检查逐个判断折叠点，和设计器右键菜单的条件一致，分支在折叠范围内重新汇合、或仅复用折叠点本身都可以保留。
+
+`decompile` 保留原折叠设置。用 `gen` 生成时，工具会把冲突节点的 `collapsed` 改为 `false` 并输出警告，原文件、字段和连线保持不变。若冲突的折叠点包含 `rawNode`，为避免只展开部分分支导致断线，工具保留全部折叠设置并提示手工处理。`archive` 和 `rawTable` 按原样生成，需对生成的 `.tbl` 执行 `check`。手动修复时在对应节点上选择「展开」，画布打不开时可在资源 JSON 中将对应的 `collapsed` 改为 `false`。
+
 ### 作者接口
 
 从上游模型和固定输出合同生成单表加工时可使用 `tblgen author gen model.author.json -o target.tbl`。通过 `author schema` 查询语法，`author explain` 检查列绑定与类型，`author spec` 查看 lowered spec。参见[作者格式](docs/author.md)及[完整合成样例](examples/orders.author.json)。
