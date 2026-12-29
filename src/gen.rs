@@ -4249,6 +4249,46 @@ fn compute_union_fields(
                         field["length"] = Value::from(length);
                     }
                 }
+                if field["dataType"] == "N" {
+                    let inputs = r.values.iter().enumerate().filter_map(|(pos, value)| {
+                        let name = value.as_deref().filter(|s| !s.is_empty())?;
+                        Some(lookup.unique_field(pos, name))
+                    });
+                    if let Some((integral, frac)) = union_decimal_capacity(inputs) {
+                        let declared =
+                            |k: &str| df.get(k).or_else(|| df["modifiedInfo"].get(k)).is_some();
+                        if !declared("decimal") {
+                            field["decimal"] = Value::from(frac);
+                        }
+                        if !declared("length") {
+                            let target_scale = field
+                                .pointer("/modifiedInfo/decimal")
+                                .or_else(|| field.get("decimal"))
+                                .and_then(Value::as_u64)
+                                .unwrap_or(frac);
+                            let Some(precision) = integral.checked_add(target_scale) else {
+                                return (
+                                    None,
+                                    Some(Diag::spec(
+                                        format!("/nodes/{}/fields/{}", d.idx, fi),
+                                        "union.precision.overflow",
+                                        "exact numeric Union precision is unrepresentable",
+                                    )),
+                                );
+                            };
+                            field["length"] = Value::from(precision);
+                        }
+                        // The Union builder starts from the first mapped field and
+                        // only maximizes length. Persist *inferred* dimensions as
+                        // field-local edits; a saved fields array alone is a cache.
+                        for key in ["length", "decimal"] {
+                            if !declared(key) {
+                                let value = field[key].clone();
+                                field["modifiedInfo"][key] = value;
+                            }
+                        }
+                    }
+                }
                 out.push(field);
             }
             0 => {

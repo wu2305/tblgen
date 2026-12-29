@@ -223,7 +223,8 @@ pub(super) fn check_direct_inputs(
         let mut candidates = 0usize;
         let mut match_count = 0usize;
         let mut unproven = false;
-        for input in inputs {
+        let mut discarded_match = false;
+        for (index, input) in inputs.iter().enumerate() {
             let Some(pred) = nodes_obj.get(input) else {
                 continue;
             };
@@ -237,8 +238,24 @@ pub(super) fn check_direct_inputs(
                     continue;
                 }
             }
-            candidates += 1;
             let names = names(pred);
+            // A Semi/Anti RHS participates in matching but not projection.
+            // The designer associates input i with condition i-1.
+            if node_type == "Join"
+                && index > 0
+                && matches!(
+                    node["joinConditions"]
+                        .get(index - 1)
+                        .and_then(|c| c["joinType"].as_str()),
+                    Some("SemiJoin" | "AntiJoin")
+                )
+            {
+                discarded_match |= qualifier.is_some()
+                    || want_node.is_some()
+                    || names.contains(&want.to_uppercase());
+                continue;
+            }
+            candidates += 1;
             if names.is_empty() {
                 unproven = true;
             } else if names.contains(&want.to_uppercase()) {
@@ -246,6 +263,15 @@ pub(super) fn check_direct_inputs(
             }
         }
 
+        if match_count == 0 && !unproven && discarded_match {
+            diags.push(err(
+                format!("{base}/fields/{i}"),
+                "join.projection.right",
+                &source,
+                format!("Semi/Anti join right-hand field {raw_want:?} is not an output column"),
+            ));
+            continue;
+        }
         if candidates == 0 && !inputs.is_empty() {
             diags.push(err(
                 format!("{}/fields/{}/inputField", base, i),
