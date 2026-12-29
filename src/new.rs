@@ -5,6 +5,7 @@
 //! (`dwbuilder.ts#newFile`); the run mode (`extractDataEnabled`) is always an
 //! explicit choice. The spec goes through the regular `gen` pipeline.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde_json::{json, Map, Value};
@@ -480,23 +481,53 @@ pub fn dsl_spec_with_joins(
     if inputs.len() == 1 && !join_on.is_empty() {
         return Err("--join-on requires at least two inputs".into());
     }
+    let conditions = if inputs.len() > 1 {
+        join_conditions(inputs, join_on, join_type)?
+    } else {
+        Vec::new()
+    };
+    // The first edge defines the driving relation, even when CLI inputs
+    // were provided in a different order.
+    let main = conditions
+        .first()
+        .and_then(|c| c["leftTable"].as_str())
+        .and_then(|alias| {
+            inputs
+                .iter()
+                .position(|input| field_eq(alias, &input.alias))
+        })
+        .unwrap_or(0);
+    let left_only = matches!(join_type, "SemiJoin" | "AntiJoin") && inputs.len() > 1;
+    if left_only
+        && conditions
+            .iter()
+            .any(|c| c["leftTable"] != inputs[main].alias)
+    {
+        return Err("a SemiJoin/AntiJoin condition cannot reuse a discarded right input as a later left relation".into());
+    }
     // (input, upstream def, dbfield override) per selected field, in order
     let mut selected: Vec<(&Input, &Value, Option<String>)> = Vec::new();
     match fields {
-        None if inputs.len() == 1 => {
+        None => {
             // These are already resolved field identities. Re-parsing their
             // names as selectors would misread a literal name such as a.id.
             selected.extend(
-                inputs[0]
+                inputs[main]
                     .fields
                     .iter()
-                    .map(|field| (&inputs[0], field, None)),
+                    .map(|field| (&inputs[main], field, None)),
             );
         }
-        None => return Err("--fields is required with multiple inputs".into()),
         Some(fields) => {
             for req in fields {
                 let (input_index, upstream) = resolve_input_field(inputs, req.name(), None, false)?;
+                if left_only && input_index != main {
+                    return Err(format!(
+                        "{join_type} cannot output right-hand field {:?}; select only {} fields",
+                        req.name(),
+                        inputs[main].alias
+                    ));
+                }
                 let input = &inputs[input_index];
                 let dbfield = match req {
                     FieldReq::Inherit { dbfield, .. } => dbfield.clone(),
@@ -544,79 +575,161 @@ pub fn dsl_spec_with_joins(
                    "fields": i.fields})
         })
         .collect();
-    // Output fields exist only when a dbfield override was requested:
-    // upstream definitions in the chosen order, override applied there
-    let output_fields = selected.iter().any(|(_, _, d)| d.is_some()).then(|| {
-        selected
+    // Bind every Join operand by role. A designer refresh rebuilds the
+    // Join from all its inputs. A cached list of selected fields is not a
+    // projection. Give helpers stable names and remove them in a real Select.
+    let mut upstream_order = Vec::new();
+    let head = if inputs.len() > 1 {
+        let identities: HashSet<_> = selected
             .iter()
-            .map(|(_, f, d)| {
-                let mut m = f.as_object().cloned().unwrap_or_default();
-                if let Some(dv) = d {
-                    m.insert("dbfield".into(), json!(dv));
-                }
-                Value::Object(m)
+            .map(|(i, f, _)| (i.alias.as_str(), f["name"].as_str().unwrap()))
+            .collect();
+        let mut counts = HashMap::new();
+        for f in inputs.iter().flat_map(|i| &i.fields) {
+            *counts
+                .entry(f["name"].as_str().unwrap_or("").to_uppercase())
+                .or_insert(0usize) += 1;
+        }
+        let mut reserved: HashSet<_> = inputs
+            .iter()
+            .flat_map(|i| &i.fields)
+            .flat_map(|f| {
+                ["name", "dbfield"]
+                    .into_iter()
+                    .filter_map(|k| f[k].as_str().map(str::to_uppercase))
             })
-            .collect::<Vec<_>>()
-    });
-    let mut out_node = json!({"key": output_key, "type": "Output", "alias": "模型输出"});
-    if let Some(of) = output_fields {
-        out_node["fields"] = json!(of);
-    }
-    let head = if inputs.len() >= 2 {
-        let conditions = join_conditions(inputs, join_on, join_type)?;
-        // name-only Join field refs; inputNode only when several inputs
-        // carry the same field name (Unicode-aware fold)
-        let jfields: Vec<Value> = selected
-            .iter()
-            .map(|(input, f, _)| {
-                let uname = f["name"].as_str().unwrap_or("");
-                let ambiguous = inputs
+            .collect();
+        let order: Vec<_> = std::iter::once(main)
+            .chain(conditions.iter().map(|c| {
+                inputs
                     .iter()
-                    .filter(|i| {
-                        i.fields
-                            .iter()
-                            .any(|g| g["name"].as_str().is_some_and(|n| field_eq(n, uname)))
-                    })
-                    .count()
-                    > 1;
-                let mut jf = json!({"name": uname});
-                if ambiguous {
+                    .position(|i| c["rightTable"] == i.alias)
+                    .expect("resolved right-hand input")
+            }))
+            .collect();
+        let join_inputs: Vec<_> = order.iter().map(|&i| &source_keys[i]).collect();
+        let mut jfields = vec![];
+        for i in order {
+            let input = &inputs[i];
+            if left_only && i != main {
+                continue;
+            }
+            for (j, f) in input.fields.iter().enumerate() {
+                let name = f["name"].as_str().unwrap_or("");
+                let folded = name.to_uppercase();
+                let duplicate = counts[&folded] > 1;
+                let mut jf = json!({"name":name});
+                if duplicate {
                     jf["inputNode"] = json!(input.alias);
                 }
-                jf
-            })
-            .collect();
-        nodes.push(json!({
-            "key": join_key, "type": "Join", "alias": "关联",
-            "inputs": source_keys,
-            "config": {"joinConditions": conditions},
-            "fields": jfields,
-        }));
-        nodes.push(
-            json!({"key": select_key, "type": "Select", "alias": "列加工",
-                          "inputs": [join_key]}),
-        );
-        select_key
-    } else {
-        // a Select's fields follow its input; unselected fields are dropped
-        // with a RemoveField step (omitted entirely when nothing is dropped)
-        let drop: Vec<&str> = inputs[0]
-            .fields
-            .iter()
-            .filter_map(|f| f["name"].as_str())
-            .filter(|n| !keep.iter().any(|k| field_eq(k, n)))
-            .collect();
-        let mut sel = json!({"key": select_key, "type": "Select", "alias": "列加工",
-                             "inputs": [source_keys[0]]});
-        if !drop.is_empty() {
-            sel["steps"] = json!([{ "type": "RemoveField", "fields": drop }]);
+                if duplicate && !identities.contains(&(input.alias.as_str(), name)) {
+                    let mut tmp = format!("tblgen_join_{i}_{j}");
+                    while !reserved.insert(tmp.to_uppercase()) {
+                        tmp.push('_');
+                    }
+                    jf["name"] = json!(tmp);
+                    jf["inputField"] = json!(name);
+                    jf["dbfield"] = json!(tmp.to_uppercase());
+                }
+                upstream_order.push(jf["name"].as_str().unwrap().to_string());
+                jfields.push(jf);
+            }
         }
-        nodes.push(sel);
-        select_key
+        // Keep explicit role-qualified right keys available for selection,
+        // including InnerJoin. Semi/Anti still expose only the driving input.
+        nodes.push(json!({
+            "key": join_key, "type": "Join", "alias": "关联", "inputs": join_inputs,
+            "config": {"joinConditions": conditions, "keepRepeatFields":true}, "fields": jfields,
+        }));
+        &join_key
+    } else {
+        upstream_order.extend(
+            inputs[0]
+                .fields
+                .iter()
+                .filter_map(|f| f["name"].as_str().map(str::to_owned)),
+        );
+        &source_keys[0]
     };
-    out_node["inputs"] = json!([head]);
+    let mut sel = json!({"key": select_key, "type": "Select", "alias":"列加工", "inputs":[head]});
+    let mut out_fields: Vec<_> = selected
+        .iter()
+        .map(|(_, f, db)| {
+            let mut field = (*f).clone();
+            if let Some(db) = db {
+                field["dbfield"] = json!(db);
+            }
+            field
+        })
+        .collect();
+    let steps = projection_steps(&upstream_order, &mut out_fields);
+    if !steps.is_empty() {
+        sel["steps"] = json!(steps);
+    }
+    nodes.push(sel);
+    let mut out_node =
+        json!({"key":output_key, "type":"Output", "alias":"模型输出", "inputs":[select_key]});
+    if fields.is_some() {
+        out_node["fields"] = json!(out_fields);
+    }
     nodes.push(out_node);
     Ok(wrap(c, nodes))
+}
+
+/// Remove helpers and realize an explicit order before Output. Select.fields
+/// is a cache, not an operation. Keep the ordered prefix in place, append
+/// copies of the remaining columns in requested order, then drop originals.
+fn projection_steps(upstream: &[String], fields: &mut [Value]) -> Vec<Value> {
+    let position: HashMap<_, _> = upstream
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.to_uppercase(), i))
+        .collect();
+    let mut last = None;
+    let prefix = fields
+        .iter()
+        .take_while(|f| {
+            let index = position
+                .get(&f["name"].as_str().unwrap().to_uppercase())
+                .copied();
+            let ordered = index.is_some() && last.is_none_or(|prior| index > Some(prior));
+            last = index;
+            ordered
+        })
+        .count();
+    let keep: HashSet<_> = fields[..prefix]
+        .iter()
+        .map(|f| f["name"].as_str().unwrap().to_uppercase())
+        .collect();
+    let mut used: HashSet<_> = position
+        .keys()
+        .cloned()
+        .chain(
+            fields
+                .iter()
+                .filter_map(|f| f["dbfield"].as_str().map(str::to_uppercase)),
+        )
+        .collect();
+    let mut steps = Vec::new();
+    for (i, f) in fields.iter_mut().enumerate().skip(prefix) {
+        let mut tmp = format!("tblgen_out_{i}");
+        while !used.insert(tmp.to_uppercase()) {
+            tmp.push('_');
+        }
+        let mut copy = f.clone();
+        copy["exp"] = json!(bracket_name(f["name"].as_str().unwrap()));
+        copy["name"] = json!(tmp);
+        steps.push(json!({"type":"AddField", "fields":[tmp], "addField":copy}));
+        f["inputField"] = json!(tmp);
+    }
+    let drop: Vec<_> = upstream
+        .iter()
+        .filter(|s| !keep.contains(&s.to_uppercase()))
+        .collect();
+    if !drop.is_empty() {
+        steps.push(json!({"type":"RemoveField", "fields":drop}));
+    }
+    steps
 }
 
 fn fresh_key(base: &str, used: &mut std::collections::HashSet<String>) -> String {

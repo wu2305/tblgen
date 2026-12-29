@@ -224,3 +224,11 @@ BI_SOURCE_ROOT=/path/to/bi python3 scripts/test_union_designer.py
 ```
 
 候选刷新与服务端 W1/W2 保存分别取证。当前没有真实保存响应、数据库驱动返回或物理提取证据；普通及字段修改两条平台路径继续使用 audit manifest 登记。
+
+### new dsl：Join 输出和定点 Union
+
+`new dsl` 以第一条 ON 的左表为主表。省略 `--fields` 时只输出主表字段；显式列按指定顺序输出。Join 保留匹配输入与原有行粒度，Select 才执行列裁剪。多对一、多对多、复合键不会因右表没有输出列而变成存在性判断。Semi/Anti 的右表只用于匹配。FullJoin 右侧独有记录的左键为 NULL，按统一键汇总须另外显式计算。这里的列裁剪以生成时读取的源模型为准；源表增列后重新生成。
+
+定点 Union 只在全部已绑定的操作数都给出了 N 类型和有效精度、小数位时推断：整数位、小数位各取最大，再相加得到总精度。缺少元数据或混合类型时不猜精度；`check` 提示 `warn.union.precision.unknown`。显式合同不被改写，容量不足报 `warn.union.precision.narrow`。未指定具体物理目标时不假定数据库的最大精度；计算在可表示范围外则终止。推断值同时写入本字段的 `modifiedInfo`，不依赖设计器沿用缓存。
+
+`scripts/test_new_join_refresh.py` 以真实生成的 wire 进行两轮有界刷新模拟，用 SQLite 核对重复匹配与 FullJoin 不匹配行；`test_union_semantics.py` 用 Decimal 比较行值与重复次数。前者不是运行中的 BI 设计器，后者不等同于物理库抽取或完整的 Union 设计器保存。

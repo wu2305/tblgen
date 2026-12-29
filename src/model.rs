@@ -153,6 +153,39 @@ pub(crate) fn union_character_length<'a>(
     widest
 }
 
+/// Exact fixed-decimal capacity, represented as (integer digits, fractional
+/// digits). Absence of precision/scale is not proof of a fixed capacity.
+pub(crate) fn decimal_capacity(field: &Value) -> Option<(u64, u64)> {
+    let attr = |key: &str| {
+        field
+            .get("modifiedInfo")
+            .and_then(|v| v.get(key))
+            .or_else(|| field.get(key))
+    };
+    let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok());
+    if field["dataType"] != "N" || field["hidden"] == true || skipped_field(field) {
+        return None;
+    }
+    let precision = number(attr("length")?)?;
+    let scale = number(attr("decimal")?)?;
+    if precision == 0 {
+        return None;
+    }
+    Some((precision.checked_sub(scale)?, scale))
+}
+
+pub(crate) fn union_decimal_capacity<'a>(
+    fields: impl Iterator<Item = Option<&'a Value>>,
+) -> Option<(u64, u64)> {
+    let mut capacity = None;
+    for field in fields {
+        let (int, frac) = decimal_capacity(field?)?;
+        let (i, s) = capacity.unwrap_or((0, 0));
+        capacity = Some((int.max(i), frac.max(s)));
+    }
+    capacity
+}
+
 pub(crate) const NODE_INPUT_ARITY_RULE: &str = "err.dataflow.node.input";
 
 /// Hard arity constraints also protect field computation, which can index the
@@ -577,6 +610,7 @@ pub fn config_scalar_keys(ty: &str) -> &'static [&'static str] {
     match ty {
         "FileInput" => CONFIG_KEYS_FILEINPUT,
         "ModelTable" => &["moduleTablePath"],
+        "Join" => &["keepRepeatFields"],
         "DbTable" => &["datasource", "dbSchema", "dbTableName", "sql", "selectSql"],
         "Sql" => &["sql", "datasource", "dbSchema", "dbTableName"],
         "Script" => &["scriptES5", "scriptName"],
@@ -686,6 +720,7 @@ pub fn config_scalar_kind(ty: &str, k: &str) -> ScalarKind {
     }
     match k {
         "devQueryFixedRows"
+        | "keepRepeatFields"
         | "modifyDbTableEnabled"
         | "rollbackEnabled"
         | "useTruncate"
@@ -1058,6 +1093,24 @@ pub fn exp_table_qualifiers(exp: &str) -> Vec<String> {
         }
     });
     out
+}
+
+/// Bind the first two identifiers of each qualified chain. Additional
+/// attributes are not fields on the input. Quoted strings, comments and
+/// escaped closing brackets use the same scanner as qualifier validation.
+pub(crate) fn qualified_fields(exp: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    let mut head = None;
+    scan_bracket_refs(exp, |r| {
+        if r.chained_before {
+            if let Some(alias) = head.take() {
+                pairs.push((alias, r.name));
+            }
+        } else {
+            head = r.chained_after.then_some(r.name);
+        }
+    });
+    pairs
 }
 
 struct BracketRef {

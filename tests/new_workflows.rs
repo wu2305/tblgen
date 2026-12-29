@@ -480,7 +480,7 @@ fn dotted_aliases_must_not_silently_select_a_different_source() {
         "result.tbl",
     ]));
     assert_eq!(
-        node(&sandbox.read("result.tbl"), "Join")["fields"][0]["dbfield"],
+        node(&sandbox.read("result.tbl"), "Output")["fields"][0]["dbfield"],
         "LEFT_ID"
     );
 }
@@ -691,4 +691,196 @@ fn join_equals_are_resolved_against_real_field_names() {
         error
     );
     assert!(!sandbox.0.join("ambiguous.tbl").exists());
+}
+
+#[test]
+fn join_contract_is_main_by_default_and_operations_enforce_it() {
+    let sandbox = Sandbox::new("default-join-projection");
+    sandbox.source("l.tbl", "amount", true);
+    sandbox.source("r.tbl", "label", false);
+    for kind in ["LeftJoin", "InnerJoin", "FullJoin", "SemiJoin", "AntiJoin"] {
+        let mut args = vec![
+            "new",
+            "dsl",
+            "--table",
+            "j",
+            "--extract",
+            "false",
+            "--input",
+            "r=r.tbl",
+            "--input",
+            "l=l.tbl",
+            "--join-on",
+            "l.id=r.id",
+            "--join-type",
+            kind,
+            "-o",
+            "j.tbl",
+        ];
+        let _ = fs::remove_file(sandbox.0.join("j.tbl"));
+        success(&sandbox.run(&args));
+        let wire = sandbox.read("j.tbl");
+        let join = node(&wire, "Join");
+        let select = node(&wire, "Select");
+        assert_eq!(join["inputNodes"][0], "l");
+        assert_eq!(join["joinConditions"][0]["joinType"], kind);
+        assert_eq!(
+            node(&wire, "Output")["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["id", "version", "amount"]
+        );
+        assert_eq!(
+            join["joinConditions"][0]["clauses"][0]["rightExp"],
+            "[r].[id]"
+        );
+        if matches!(kind, "SemiJoin" | "AntiJoin") {
+            args.extend(["--fields", "r.label"]);
+            fs::remove_file(sandbox.0.join("j.tbl")).unwrap();
+            let fail = sandbox.run(&args);
+            assert_eq!(fail.status.code(), Some(2));
+            assert!(String::from_utf8_lossy(&fail.stderr).contains("cannot output right-hand"));
+            continue;
+        }
+        assert_eq!(join["keepRepeatFields"], true);
+        assert!(select["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|st| st["type"] == "RemoveField"
+                && st["fields"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f == "label")));
+        assert!(!tblgen::check(&wire)
+            .iter()
+            .any(|d| d.rule.starts_with("warn.output.refresh")));
+        let mut mutant = wire.clone();
+        let nodes = mutant["dataFlow"]["nodes"].as_object_mut().unwrap();
+        nodes.values_mut().find(|n| n["type"] == "Select").unwrap()["steps"] = json!([]);
+        assert!(
+            tblgen::check(&mutant)
+                .iter()
+                .any(|d| d.rule.starts_with("warn.output.refresh")),
+            "missing negative control for {kind}"
+        );
+        // Explicit RHS key: retain that role, not an implicit coalesced key.
+        args.extend(["--fields", "r.id,l.amount,r.label"]);
+        let _ = fs::remove_file(sandbox.0.join("j.tbl"));
+        success(&sandbox.run(&args));
+        let mut projected = sandbox.read("j.tbl");
+        let join = projected["dataFlow"]["nodes"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+            .find(|n| n["type"] == "Join")
+            .unwrap();
+        let key = join["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "id")
+            .unwrap();
+        assert_eq!(key["inputNode"], "r");
+        join["joinConditions"][0]["joinType"] = json!("SemiJoin");
+        assert!(tblgen::check(&projected)
+            .iter()
+            .any(|d| d.rule.contains("join.projection.right")));
+    }
+}
+
+#[test]
+fn check_join_qualified_field_operands_not_literals_or_properties() {
+    let s = Sandbox::new("join-on-schema");
+    s.source("l.tbl", "amount", true);
+    s.source("r.tbl", "label", false);
+    success(&s.run(&[
+        "new",
+        "dsl",
+        "--input",
+        "l.tbl",
+        "--input",
+        "r.tbl",
+        "--table",
+        "j",
+        "--extract",
+        "false",
+        "--join-on",
+        "id",
+        "-o",
+        "j.tbl",
+    ]));
+    let mut model = s.read("j.tbl");
+    let join_id = model["dataFlow"]["nodes"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, n)| n["type"] == "Join")
+        .unwrap()
+        .0
+        .clone();
+    for (expression, expected) in [
+        ("[r].[missing]", true),
+        ("[r].[id].[attr]", false),
+        ("'[r].[missing]'", false),
+    ] {
+        model["dataFlow"]["nodes"][&join_id]["joinConditions"][0]["clauses"][0]["rightExp"] =
+            json!(expression);
+        let diags = tblgen::check(&model);
+        assert_eq!(
+            diags
+                .iter()
+                .any(|d| d.rule.contains("join.condition.field")),
+            expected,
+            "{expression}: {diags:?}"
+        );
+    }
+    model["dataFlow"]["nodes"][&join_id]["joinConditions"][0]["clauses"][0]["rightExp"] =
+        json!("[r].[unknown]");
+    model["dataFlow"]["nodes"]["r"]["fields"] = json!([]);
+    assert!(!tblgen::check(&model)
+        .iter()
+        .any(|d| d.rule.contains("join.condition.field")));
+}
+
+#[test]
+fn single_input_projection_reorders_without_renaming_physical_fields() {
+    let s = Sandbox::new("single-ordered");
+    s.source("l.tbl", "amount", true);
+    for (selector, id_db) in [("amount,id", "ID"), ("amount,id=KEY_ID", "KEY_ID")] {
+        let _ = fs::remove_file(s.0.join("o.tbl"));
+        success(&s.run(&[
+            "new",
+            "dsl",
+            "--input",
+            "l.tbl",
+            "--table",
+            "out",
+            "--extract",
+            "false",
+            "--fields",
+            selector,
+            "-o",
+            "o.tbl",
+        ]));
+        let wire = s.read("o.tbl");
+        let output = &node(&wire, "Output")["fields"];
+        assert_eq!(
+            (output[0]["name"].as_str(), output[1]["name"].as_str()),
+            (Some("amount"), Some("id"))
+        );
+        assert_eq!(output[1]["dbfield"], id_db);
+        let temp = output[1]["inputField"].as_str().unwrap();
+        let steps = node(&wire, "Select")["steps"].as_array().unwrap();
+        assert!(steps
+            .iter()
+            .any(|step| step["type"] == "AddField" && step["fields"][0] == temp));
+        assert!(steps.iter().any(|step| step["type"] == "RemoveField"
+            && step["fields"].as_array().unwrap().iter().any(|f| f == "id")));
+        assert!(tblgen::check(&wire).iter().all(tblgen::Diag::is_warning));
+    }
 }

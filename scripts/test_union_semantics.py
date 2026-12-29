@@ -97,6 +97,68 @@ class UnionSemantics(unittest.TestCase):
                             self.assertTrue(all(isinstance(r[1], Decimal)
                                                 for r in result.rows if r[1] is not None))
 
+    def test_exact_decimal_capacity_is_order_independent(self):
+        values = {
+            "A": (Decimal("-9999999999999999.99"),),
+            "B": tuple(map(Decimal, ["999999999999.999999", "0.000001", "0.000002", "0.000002"])),
+        }
+        for op in ("Union", "UnionAll"):
+            for reverse in (False, True):
+                for precision, expected in ((18, 22), (8, 18)):
+                    with self.subTest(op=op, reverse=reverse, precision=precision):
+                        spec = model(op, reverse)
+                        a, b, u, _ = spec["nodes"]
+                        a["fields"] = [field("V", "N", length=precision, decimal=2)]
+                        b["fields"] = [field("V", "N", length=18, decimal=6)]
+                        u["fields"] = [field("V", "N", inputNode=u["inputs"][0], inputField="V")]
+                        u["config"]["unionMapArray"] = [{"visible": True, "values": ["V", "V"]}]
+                        wire = self.cli("gen", spec, "dec.json")
+                        uf = wire["dataFlow"]["nodes"]["u"]["fields"][0]
+                        self.assertEqual(uf["modifiedInfo"], {"length": expected, "decimal": 6})
+                        typed = self.cli("decompile", wire, "dec.tbl")
+                        rebuilt = self.cli("gen", typed, "typed-dec.json")
+                        self.assertEqual(compare_wire(wire, rebuilt)["differences"], [])
+                        rows = dict(values)
+                        if precision == 8:
+                            rows["A"] = (Decimal("-999999.99"),)
+                        data = {k: Table(("V",), tuple((v,) for v in vs)) for k, vs in rows.items()}
+                        for stage in (wire, rebuilt):
+                            for node in ("u", "default"):
+                                f = stage["dataFlow"]["nodes"][node]["fields"][0]
+                                self.assertEqual((f["length"], f["decimal"]), (expected, 6))
+                            report = self.cli("check", stage, "dec-check.tbl")["files"][0]
+                            self.assertFalse(any(w["rule"] == "warn.union.precision.narrow" for w in report["warnings"]))
+                            result = evaluate(stage, data)
+                            expected_rows = list(rows["A"] + rows["B"])
+                            if op == "Union":
+                                expected_rows = list(dict.fromkeys(expected_rows))
+                            self.assertCountEqual(result.rows, [(v,) for v in expected_rows])
+                        if precision == 18:
+                            u["fields"][0].update(length=18, decimal=6)
+                            narrow = self.cli("gen", spec, "narrow.json")
+                            self.assertEqual(narrow["dataFlow"]["nodes"]["u"]["fields"][0]["length"], 18)
+                            warnings = self.cli("check", narrow, "narrow.tbl")["files"][0]["warnings"]
+                            self.assertTrue(any(w["rule"] == "warn.union.precision.narrow" for w in warnings))
+
+    def test_incomplete_and_unrepresentable_precision(self):
+        spec = model()
+        a, b, u, _ = spec["nodes"]
+        a["fields"] = [field("V", "N", length=18, decimal=2)]
+        b["fields"] = [field("V", "N", length=18)]
+        u["fields"] = [field("V", "N", inputNode="a", inputField="V")]
+        u["config"]["unionMapArray"] = [{"visible": True, "values": ["V", "V"]}]
+        wire = self.cli("gen", spec, "unknown.json")
+        self.assertNotIn("modifiedInfo", wire["dataFlow"]["nodes"]["u"]["fields"][0])
+        checks = self.cli("check", wire, "unknown.tbl")["files"][0]
+        self.assertIn("warn.union.precision.unknown", {w["rule"] for w in checks["warnings"]})
+        a["fields"][0].update(length=2**64-1, decimal=0)
+        b["fields"][0].update(length=18, decimal=6)
+        path = self.directory / "overflow.json"
+        path.write_text(json.dumps(spec))
+        proc = subprocess.run([self.compiler, "gen", path], capture_output=True, text=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("union.precision.overflow", proc.stderr + proc.stdout)
+
     def test_empty_branch_and_single_null_multiplicity(self):
         for op in ("Union", "UnionAll"):
             wire = self.cli("gen", model(op), "minimal.json")

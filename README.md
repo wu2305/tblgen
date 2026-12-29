@@ -61,7 +61,7 @@ tblgen new ods --table ods_example --schema ods --datasource defdw \
   -o projects/P/data/tables/ods/ods_example.tbl --spec-out ods_example.spec.json
 ```
 
-`--input alias=ref` 区分同名输入；`--fields alias.字段[=dbfield]` 指定字段来源，同名裸字段会报歧义。输出物理名覆盖不改变上游。重复的 `--join-on` 把同一表对的条件合成复合键，后续表对的左表必须已连接、右表必须是新输入。所有边共用 `--join-type`（默认 `LeftJoin`）；混合连接类型、重命名两个来源的同名输出列使用完整 spec。
+`--input alias=ref` 区分同名输入；`--fields alias.字段[=dbfield]` 指定字段来源，同名裸字段会报歧义。输出物理名覆盖不改变上游。重复的 `--join-on` 把同一表对的条件合成复合键，后续表对的左表必须已连接、右表必须是新输入。未指定 `--fields` 时仅输出首个连接条件左侧的主表字段。ON 键参与匹配，不自动成为输出；需要右表列（包括关联键）时在 `--fields` 中显式选择。列顺序与选择顺序一致。SemiJoin/AntiJoin 不能输出右表列；FullJoin 选择左键不会自动用右键补空。所有边共用 `--join-type`（默认 `LeftJoin`）；混合连接类型、重命名两个来源的同名输出列使用完整 spec。
 
 DSL 根据已读取字段声明处理逻辑名中的点号或 `=`，例如 `daily.业务日期(营业日=上报日前一天)=DATA_DATE`。存在多种有效字段解释时明确报歧义；使用不冲突的 alias 或完整 spec。文件名本身含 `=` 时写为 `./hotel=2026.tbl`。
 

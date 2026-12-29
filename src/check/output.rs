@@ -170,7 +170,7 @@ fn refresh_select(
     Ok(shape)
 }
 
-fn left_full_join(node: &Value) -> bool {
+fn refreshable_join(node: &Value) -> bool {
     let Some(inputs) = node["inputNodes"].as_array() else {
         return false;
     };
@@ -183,7 +183,11 @@ fn left_full_join(node: &Value) -> bool {
             matches!(
                 condition["joinType"].as_str(),
                 Some("LeftJoin" | "FullJoin")
-            )
+            ) || (node["keepRepeatFields"] == true
+                && matches!(
+                    condition["joinType"].as_str(),
+                    Some("InnerJoin" | "RightJoin" | "CrossJoin")
+                ))
         })
 }
 
@@ -388,7 +392,7 @@ fn refresh_shape(
                     None => RefreshShape::default(),
                 };
                 refresh_select(shape, node, &mut budget)?
-            } else if node["type"] == "Join" && left_full_join(node) {
+            } else if node["type"] == "Join" && refreshable_join(node) {
                 refresh_join(node, nodes, &cache, &mut budget)?
             } else {
                 declared_shape(node, &mut budget)?
@@ -412,7 +416,7 @@ fn refresh_shape(
             continue;
         };
         stack.push((key.clone(), true));
-        if node["type"] == "Select" || (node["type"] == "Join" && left_full_join(node)) {
+        if node["type"] == "Select" || (node["type"] == "Join" && refreshable_join(node)) {
             for parent in node["inputNodes"].as_array().into_iter().flatten().rev() {
                 if let Some(parent) = parent.as_str() {
                     stack.push((parent.to_owned(), false));

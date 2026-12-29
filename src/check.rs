@@ -1211,6 +1211,36 @@ fn check_join_conditions(
                         ));
                     }
                 }
+                for (alias, field) in qualified_fields(expression) {
+                    let mut matched = input_keys.iter().filter_map(|key| {
+                        let info = infos.get(key)?;
+                        field_eq(info.alias.as_deref().unwrap_or(key), &alias).then_some(info)
+                    });
+                    // Ambiguous, dynamic, or absent input shapes cannot prove an
+                    // unknown field. Only reject a miss on a known nonempty shape.
+                    let Some(info) = matched.next() else {
+                        continue;
+                    };
+                    if matched.next().is_some() {
+                        continue;
+                    }
+                    if info.field_names.as_ref().is_some_and(|names| {
+                        !names.is_empty() && !names.iter().any(|name| field_eq(name, &field))
+                    }) {
+                        let path = match clause {
+                            Some(index) => format!("{ipath}/clauses/{index}/{key}"),
+                            None => format!("{ipath}/{key}"),
+                        };
+                        diags.push(err(
+                            path,
+                            "join.condition.field",
+                            &src(cite::JOIN_REL, "320", "JoinRelationImpl#loadJsonMap"),
+                            format!(
+                                "Join expression reads absent field {field:?} of input {alias:?}"
+                            ),
+                        ));
+                    }
+                }
             };
             check_qualifiers(c.get("exp"), None, "exp");
             for (ci, clause) in c
@@ -1426,16 +1456,26 @@ fn check_union(
             let key =
                 format!("[{}].[{}]", a.replace(']', "]]"), val.replace(']', "]]")).to_uppercase();
             let width = if well_formed {
-                union_character_length(contributors.into_iter())
+                union_character_length(contributors.iter().copied())
             } else {
                 None
             };
+            let numeric = if well_formed {
+                union_decimal_capacity(contributors.iter().copied())
+            } else {
+                None
+            };
+            // No fixed precision can be proved if a numeric operand lacks a
+            // declared scale, a type is mixed, or a named input is unresolved.
+            let numeric_unknown = well_formed
+                && numeric.is_none()
+                && contributors.iter().flatten().any(|f| f["dataType"] == "N");
             match widths.entry(key) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(width);
+                    entry.insert((width, numeric, numeric_unknown));
                 }
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    entry.insert(None);
+                    entry.insert((None, None, false));
                     diags.push(err(
                         format!("{}/unionMapArray/{}", base, i),
                         "union.mapkey",
@@ -1490,7 +1530,8 @@ fn check_union(
                 }
                 _ => eff.to_uppercase(),
             };
-            let Some(mapped_width) = widths.get(&candidate) else {
+            let Some((mapped_width, mapped_decimal, numeric_unknown)) = widths.get(&candidate)
+            else {
                 diags.push(err(
                     format!("{}/fields/{}/inputField", base, fi),
                     "union.mapkey",
@@ -1518,6 +1559,22 @@ fn check_union(
                             &src(cite::NODEIMPL_TS, "3152", "Union.BuilderContributor#getFields"),
                             format!("Union declares character length {declared}, but this mapping includes an input of length {mapped}"),
                         ));
+                    }
+                }
+            }
+            if !computed && f["dataType"] == "N" {
+                if *numeric_unknown {
+                    diags.push(warn(format!("{base}/fields/{fi}"), "union.precision.unknown",
+                        &src(cite::NODEIMPL_TS, "3152", "Union.BuilderContributor#getFields"),
+                        "Cannot infer a lossless fixed-decimal Union contract from all mapped inputs. Verify source precision, scale and target capacity."));
+                }
+                if let (Some((integer, scale)), Some((needed_integer, needed_scale))) =
+                    (decimal_capacity(f), mapped_decimal)
+                {
+                    if integer < *needed_integer || scale < *needed_scale {
+                        diags.push(warn(format!("{}/fields/{}/length",base,fi), "union.precision.narrow",
+                            &src(cite::NODEIMPL_TS,"3152","Union.BuilderContributor#getFields"),
+                            format!("Declared numeric Union provides {integer} integer and {scale} fractional digits; mapped inputs need {needed_integer} integer and {needed_scale} fractional digits")));
                     }
                 }
             }
